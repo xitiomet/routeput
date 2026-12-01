@@ -321,8 +321,9 @@ public class RoutePutServerWebsocket implements RoutePutSession
                         // claimed id and its collision path can take over a stale session with it.
                         if (this.handshakeComplete)
                         {
-                            RoutePutServer.instance.sessions.remove(this.connectionId, this);
+                            // Leave channels first so the orphan sweeper never sees us in a channel but not in sessions.
                             RoutePutChannel.removeFromAllChannels(this);
+                            RoutePutServer.instance.sessions.remove(this.connectionId, this);
                             this.handshakeComplete = false;
                         }
                         this.connectionId = suppliedId;
@@ -542,6 +543,17 @@ public class RoutePutServerWebsocket implements RoutePutSession
         this.stopWriteWorker();
     }
 
+    // Close the socket (not just drop routing state) so the client sees it and reconnects.
+    public void disconnect()
+    {
+        if (this.websocketSession != null)
+        {
+            this.websocketSession.close();
+        }
+        this.connected = false;
+        this.cleanUp();
+    }
+
     @OnWebSocketClose
     public void onClose(Session session, int status, String reason)
     {
@@ -695,9 +707,7 @@ public class RoutePutServerWebsocket implements RoutePutSession
             if (delay > (ppDelay * 2))
             {
                 RoutePutServer.logWarning("(" + this.connectionId + ") Dropping connection due to ping/pong timeout " + delay + "ms");
-                this.websocketSession.close();
-                this.connected = false;
-                this.cleanUp();
+                this.disconnect();
                 return;
             }
         }

@@ -14,7 +14,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Random;
-import java.util.LinkedHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.EnumSet;
 import java.util.Iterator;
 import java.text.SimpleDateFormat;
@@ -39,7 +39,8 @@ import org.eclipse.jetty.servlet.ServletContextHandler;
 public class RoutePutServer implements Runnable
 {
     private Server httpServer;
-    protected LinkedHashMap<String, RoutePutServerWebsocket> sessions;
+    // Mutated from Jetty, ping-sweep and channel-tracker threads; must stay concurrent.
+    protected ConcurrentHashMap<String, RoutePutServerWebsocket> sessions;
     protected JSONObject settings;
     protected static RoutePutServer instance;
     private Thread mainThread;
@@ -145,7 +146,7 @@ public class RoutePutServer implements Runnable
             }
             
         });
-        this.sessions = new LinkedHashMap<String, RoutePutServerWebsocket>();
+        this.sessions = new ConcurrentHashMap<String, RoutePutServerWebsocket>();
         httpServer = new Server(settings.optInt("port", 6144));
         // Measure total bytes in/out at the connection level so all traffic is counted.
         this.connectionStats = new ConnectionStatistics();

@@ -498,10 +498,12 @@ public class RoutePutChannel implements RoutePutMessageListener
                 memberSnapshot.forEach((member) -> {
                     if (member instanceof RoutePutServerWebsocket)
                     {
-                        if (!RoutePutServer.instance.sessions.containsValue(member))
+                        if (RoutePutServer.instance.sessions.get(member.getConnectionId()) != member)
                         {
-                            RoutePutServer.logWarning("Found a RoutePutServerWebsocket in channel " + channel.getName() + " without belonging to RouteputServer..?");
-                            removeFromAllChannels(member);
+                            RoutePutServer.logWarning("Found a RoutePutServerWebsocket (" + member.getConnectionId() + ") in channel " + channel.getName() + " without belonging to RouteputServer, closing it so the client reconnects.");
+                            // Only leaving channels would strand a still-open socket: clients have no
+                            // ping watchdog and only reconnect when the socket actually closes.
+                            ((RoutePutServerWebsocket) member).disconnect();
                         }
                     } else if (member instanceof RoutePutRemoteSession) {
                         // A remote session whose relay link is gone would otherwise linger here
