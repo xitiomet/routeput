@@ -419,6 +419,9 @@ class RouteputConnection
     wsProtocol;
     wsUrl;
     reconnectTimeout;
+    watchdogMs;
+    watchdogInterval;
+    lastRxAt;
     connection;
     debug;
     channels;
@@ -458,6 +461,11 @@ class RouteputConnection
         }
         this.debug = false;
         this.reconnectTimeout = null;
+        // Reconnect if nothing (not even a server ping, every 20s by default) arrives in this
+        // long; a half-open socket never fires onclose on its own. 0 disables.
+        this.watchdogMs = 90000;
+        this.watchdogInterval = null;
+        this.lastRxAt = 0;
         this.connection  = null;
         this.chunkBuffer = new Map();
         // Cache of blobs we've received in full, keyed by "channel:name" → {md5, size, blob}.
@@ -498,11 +506,32 @@ class RouteputConnection
         }
     }
     
+    _startWatchdog()
+    {
+        if (this.watchdogInterval) return;
+        this.watchdogInterval = setInterval(() => {
+            var ws = this.connection;
+            if (!ws || !(this.watchdogMs > 0) || this.reconnectTimeout) return;
+            var silentMs = Date.now() - this.lastRxAt;
+            if (silentMs > this.watchdogMs)
+            {
+                console.log("Routeput watchdog: nothing received for " + silentMs + "ms, reconnecting - " + this.wsUrl);
+                // Detach first: close() on a dead link may never fire onclose, or fire it late
+                // and schedule a second reconnect on top of ours.
+                ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+                try { ws.close(); } catch (err) {}
+                this.connect();
+            }
+        }, 5000);
+    }
+
     connect()
     {   
         try
         {
             if (this.reconnectTimeout) { clearTimeout(this.reconnectTimeout); this.reconnectTimeout = null; }
+            this.lastRxAt = Date.now();
+            this._startWatchdog();
             this.connection = new WebSocket(this.wsUrl);
             this.connection.onopen = () => {
                 console.log("Routeput connected - " + this.wsUrl);
@@ -528,6 +557,7 @@ class RouteputConnection
 
             //Code for handling incoming Websocket messages from the server
             this.connection.onmessage = (e) => {
+                this.lastRxAt = Date.now();
                 var rawData = e.data;
                 var jsonObject = JSON.parse(rawData);
                 if (this.debug)

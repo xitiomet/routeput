@@ -172,6 +172,23 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
     each a thin wrapper over `setProperty("_noBlobs", ...)`; the filter honors the property
     regardless of how it was set, so any client that sets it opts out.
 
+## Concurrency and liveness
+
+- Shared registries are touched from Jetty, ping-sweep, channel-tracker and client threads,
+    so they must be concurrent collections: `RoutePutServer.sessions`, `RoutePutChannel.channels`
+    / `members` / `upstreams` (`ConcurrentHashMap`), channel listener lists
+    (`CopyOnWriteArrayList`), `BLOBManager.blobStorage`, `ApiServlet.pendingOutbound`.
+    Never use a plain `HashMap`/`LinkedHashMap` for these; a racy double-remove on a
+    `LinkedHashMap` once emptied its iteration list and evicted every websocket at once.
+    `ConcurrentHashMap` rejects null keys/values, so guard nullable ids before lookups.
+- The channel tracker evicts any `RoutePutServerWebsocket` found in a channel but not in
+    `sessions` via `disconnect()` (closes the socket), never just `removeFromAllChannels`:
+    clients only reconnect when their socket actually closes.
+- `routeput.js` runs a watchdog: if nothing (not even a server `ping`, every `pingPongSecs`,
+    default 20s) arrives within `conn.watchdogMs` (default 90000, `0` disables), it detaches the
+    old socket and reconnects, since a half-open socket never fires `onclose`. Keep
+    `watchdogMs` comfortably above the server's ping interval.
+
 ## Coding conventions
 
 - Prefer minimal, targeted edits. Don't refactor code you weren't asked to change.

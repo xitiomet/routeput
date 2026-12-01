@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.eclipse.jetty.http.MimeTypes;
 import org.json.JSONArray;
@@ -19,7 +20,8 @@ import org.json.JSONObject;
 
 public class BLOBManager 
 {
-    private static HashMap<String, StringBuffer> blobStorage;
+    // Chunks for different transfers arrive on different websocket threads concurrently.
+    private static ConcurrentHashMap<String, StringBuffer> blobStorage;
     private static HashMap<String, PendingBlobSend> pendingSends = new HashMap<String, PendingBlobSend>();
     // Futures awaiting completion of a blob fetch we initiated, keyed by request msgId.
     private static HashMap<String, PendingFetch> pendingFetches = new HashMap<String, PendingFetch>();
@@ -135,7 +137,7 @@ public class BLOBManager
         }
         if (BLOBManager.blobStorage == null)
         {
-            BLOBManager.blobStorage = new HashMap<String, StringBuffer>();
+            BLOBManager.blobStorage = new ConcurrentHashMap<String, StringBuffer>();
         }
     }
 
@@ -172,7 +174,7 @@ public class BLOBManager
             BLOBManager.provisional = true;
             if (BLOBManager.blobStorage == null)
             {
-                BLOBManager.blobStorage = new HashMap<String, StringBuffer>();
+                BLOBManager.blobStorage = new ConcurrentHashMap<String, StringBuffer>();
             }
         } catch (IOException e) {
             RoutePutServer.logError(e);

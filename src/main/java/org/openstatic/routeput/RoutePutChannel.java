@@ -9,14 +9,14 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.LinkedHashMap;
 import java.util.stream.Collectors;
 import java.util.Iterator;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -25,8 +25,9 @@ import org.openstatic.routeput.client.RoutePutClient;
 
 public class RoutePutChannel implements RoutePutMessageListener
 {
-    private static HashMap<String, RoutePutChannel> channels;
-    private static Set<RoutePutClient> upstreams = new HashSet<RoutePutClient>();
+    // Channel/member/listener collections are touched from Jetty, tracker and client threads.
+    private static ConcurrentHashMap<String, RoutePutChannel> channels;
+    private static Set<RoutePutClient> upstreams = ConcurrentHashMap.newKeySet();
 
     private static Thread channelTracker = null;
     private static File channelRoot;
@@ -41,7 +42,7 @@ public class RoutePutChannel implements RoutePutMessageListener
     private volatile ChannelLog logWriter;
     private JSONObject properties;
     private boolean unsavedProperties;
-    protected LinkedHashMap<String, RoutePutSession> members;
+    protected ConcurrentHashMap<String, RoutePutSession> members;
     private long lastAccess;
     private long lastCalcBlobSize;
     private long lastCalcBlobSizeAt;
@@ -49,8 +50,8 @@ public class RoutePutChannel implements RoutePutMessageListener
     private int messagesTx;
     private int messagesRx;
     private int pingAvg;
-    private ArrayList<RoutePutChannelListener> listeners;
-    private ArrayList<RoutePutMessageListener> messageListeners;
+    private CopyOnWriteArrayList<RoutePutChannelListener> listeners;
+    private CopyOnWriteArrayList<RoutePutMessageListener> messageListeners;
     // Password required to subscribe to this channel. Null/empty = open channel.
     // Stored outside `properties` so it is never broadcast to clients.
     private String channelPassword;
@@ -119,9 +120,9 @@ public class RoutePutChannel implements RoutePutMessageListener
         this.pingAvg = 0;
         this.name = name;
         this.lastAccess = System.currentTimeMillis();
-        this.members = new LinkedHashMap<String, RoutePutSession>();
-        this.listeners = new ArrayList<RoutePutChannelListener>();
-        this.messageListeners = new ArrayList<RoutePutMessageListener>();
+        this.members = new ConcurrentHashMap<String, RoutePutSession>();
+        this.listeners = new CopyOnWriteArrayList<RoutePutChannelListener>();
+        this.messageListeners = new CopyOnWriteArrayList<RoutePutMessageListener>();
         this.collector = null;
         this.properties = new JSONObject();
         this.unsavedProperties = false;
@@ -390,7 +391,7 @@ public class RoutePutChannel implements RoutePutMessageListener
 
         if (RoutePutChannel.upstreams == null)
         {
-            RoutePutChannel.upstreams = new HashSet<RoutePutClient>();
+            RoutePutChannel.upstreams = ConcurrentHashMap.newKeySet();
             Runtime.getRuntime().addShutdownHook(new Thread() 
             { 
                 public void run() 
@@ -405,7 +406,7 @@ public class RoutePutChannel implements RoutePutMessageListener
 
         if (RoutePutChannel.channelTracker == null)
         {
-            RoutePutChannel.channels = new HashMap<String, RoutePutChannel>();
+            RoutePutChannel.channels = new ConcurrentHashMap<String, RoutePutChannel>();
             RoutePutChannel.channelTracker = new Thread(() -> {
                 while(RoutePutChannel.channelTracker != null)
                 {
@@ -471,14 +472,21 @@ public class RoutePutChannel implements RoutePutMessageListener
         });
         // Look for idle channels and put them to sleep
         long idleTimeout = 600l * 1000l;
-        RoutePutChannel.channels.values().removeIf((c) -> {
-            boolean removeIt = (c.getIdle() > idleTimeout) && c.memberCount() == 0 && !c.isPermanent();
-            if (removeIt)
-            {
-                c.hibernate();
-            } 
-            return removeIt; 
-        });
+        ArrayList<RoutePutChannel> sleeping = new ArrayList<RoutePutChannel>();
+        // Evict under the class monitor so getChannel() can't hand out a channel mid-eviction;
+        // hibernate outside it since it logs (and may route) while holding no channel lock.
+        synchronized (RoutePutChannel.class)
+        {
+            RoutePutChannel.channels.values().removeIf((c) -> {
+                boolean removeIt = (c.getIdle() > idleTimeout) && c.memberCount() == 0 && !c.isPermanent();
+                if (removeIt)
+                {
+                    sleeping.add(c);
+                }
+                return removeIt;
+            });
+        }
+        sleeping.forEach((c) -> c.hibernate());
         // Make sure the channels properties are backed up to cold storage
         RoutePutChannel.channels.values().stream().filter(c -> c.unsavedProperties).forEach((c) -> {
             try
@@ -572,10 +580,10 @@ public class RoutePutChannel implements RoutePutMessageListener
     // does this channel have a member?
     public boolean hasMember(RoutePutSession session)
     {
-        return this.members.containsValue(session);
+        return session != null && this.members.containsValue(session);
     }
 
-    protected void replaceMember(String connectionId, RoutePutSession oldSession, RoutePutSession newSession)
+    protected synchronized void replaceMember(String connectionId, RoutePutSession oldSession, RoutePutSession newSession)
     {
         this.members.replace(connectionId, oldSession, newSession);
     }
@@ -583,14 +591,14 @@ public class RoutePutChannel implements RoutePutMessageListener
     // does this channel have a member matching sessionId?
     public boolean hasMember(String sessionId)
     {
-        return this.members.containsKey(sessionId);
+        return sessionId != null && this.members.containsKey(sessionId);
     }
 
     /* should always be called when a member joins, even if a remote member joins  */
     public synchronized void addMember(RoutePutSession session)
     {
         String connectionId = session.getConnectionId();
-        if (!this.members.containsKey(connectionId))
+        if (connectionId != null && !this.members.containsKey(connectionId))
         {
             this.newChannel = false;
             this.members.put(connectionId, session);
@@ -637,34 +645,22 @@ public class RoutePutChannel implements RoutePutMessageListener
 
     public void addChannelListener(RoutePutChannelListener rpcl)
     {
-        if (!this.listeners.contains(rpcl))
-        {
-            this.listeners.add(rpcl);
-        }
+        this.listeners.addIfAbsent(rpcl);
     }
     
     public void removeChannelListener(RoutePutChannelListener rpcl)
     {
-        if (this.listeners.contains(rpcl))
-        {
-            this.listeners.remove(rpcl);
-        }
+        this.listeners.remove(rpcl);
     }
 
     public void addMessageListener(RoutePutMessageListener rpml)
     {
-        if (!this.messageListeners.contains(rpml))
-        {
-            this.messageListeners.add(rpml);
-        }
+        this.messageListeners.addIfAbsent(rpml);
     }
     
     public void removeMessageListener(RoutePutMessageListener rpml)
     {
-        if (this.messageListeners.contains(rpml))
-        {
-            this.messageListeners.remove(rpml);
-        }
+        this.messageListeners.remove(rpml);
     }
 
     public void setCollector(RoutePutSession collector)
@@ -689,11 +685,7 @@ public class RoutePutChannel implements RoutePutMessageListener
 
     public RoutePutSession findMemberById(String id)
     {
-        if (this.members.containsKey(id))
-        {
-            return this.members.get(id);
-        }
-        return null;
+        return (id == null) ? null : this.members.get(id);
     }
 
     /* Transmit a connection status message to the session provided for every member of the channel */
@@ -1203,7 +1195,7 @@ public class RoutePutChannel implements RoutePutMessageListener
     public static synchronized boolean channelExists(String channelName)
     {
         initTracker();
-        return RoutePutChannel.channels.containsKey(channelName);
+        return channelName != null && RoutePutChannel.channels.containsKey(channelName);
     }
 
     /* Remove a session from all channels that exist in memory */

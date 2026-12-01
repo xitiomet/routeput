@@ -31,6 +31,7 @@ import java.security.MessageDigest;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ApiServlet extends HttpServlet implements RoutePutSession 
 {
@@ -50,8 +51,8 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
         RoutePutServer.instance.apiServlet = this;
         this.lastChannelInteraction = new HashMap<RoutePutChannel, Date>();
         this.lastChannelInteraction = Collections.synchronizedMap(this.lastChannelInteraction);
-        this.pendingOutbound = new HashMap<String, Map<RoutePutChannel, LinkedBlockingQueue<RoutePutMessage>>>();
-        //this.pendingOutbound = Collections.synchronizedMap(this.pendingOutbound);
+        // Filled by broadcast threads, drained by HTTP threads, pruned by everySecond().
+        this.pendingOutbound = new ConcurrentHashMap<String, Map<RoutePutChannel, LinkedBlockingQueue<RoutePutMessage>>>();
     }
 
     public RoutePutMessage readRoutePutMessagePOST(HttpServletRequest request)
@@ -706,16 +707,13 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
     }
 
     // Create a queue if needed for passing messages to GET/POST clients
-    protected void addPendingOutbound(String targetId, RoutePutChannel channel)
+    protected LinkedBlockingQueue<RoutePutMessage> addPendingOutbound(String targetId, RoutePutChannel channel)
     {
-        if (targetId != null && !this.pendingOutbound.containsKey(targetId))
-        {
-            this.pendingOutbound.put(targetId, new HashMap<RoutePutChannel, LinkedBlockingQueue<RoutePutMessage>>());
-        }
-        if (targetId != null && !this.pendingOutbound.get(targetId).containsKey(channel))
-        {
-            this.pendingOutbound.get(targetId).put(channel, new LinkedBlockingQueue<RoutePutMessage>());
-        }
+        if (targetId == null || channel == null)
+            return null;
+        return this.pendingOutbound
+            .computeIfAbsent(targetId, (k) -> new ConcurrentHashMap<RoutePutChannel, LinkedBlockingQueue<RoutePutMessage>>())
+            .computeIfAbsent(channel, (k) -> new LinkedBlockingQueue<RoutePutMessage>());
     }
 
     // Create a queue if needed for passing messages to GET/POST clients
@@ -748,10 +746,9 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
         RoutePutChannel chan = jo.getRoutePutChannel();
         if (chan.hasMember(targetId))
         {
-            addPendingOutbound(targetId, jo.getRoutePutChannel());
-            if (!targetId.equals(jo.getSourceId()))
+            LinkedBlockingQueue<RoutePutMessage> queue = addPendingOutbound(targetId, chan);
+            if (queue != null && !targetId.equals(jo.getSourceId()))
             {
-                LinkedBlockingQueue<RoutePutMessage> queue = this.pendingOutbound.get(targetId).get(jo.getRoutePutChannel());
                 if (queue.size() > 10000) // Limit the queue size to 10000 messages
                     queue.poll();
                 queue.add(jo);
@@ -761,11 +758,13 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
 
     protected Collection<RoutePutMessage> pendingOutboundFor(String targetId, RoutePutChannel channel)
     {
-        if (!this.pendingOutbound.containsKey(targetId) || !this.pendingOutbound.get(targetId).containsKey(channel)) {
+        Map<RoutePutChannel, LinkedBlockingQueue<RoutePutMessage>> byChannel = (targetId == null) ? null : this.pendingOutbound.get(targetId);
+        LinkedBlockingQueue<RoutePutMessage> queue = (byChannel == null || channel == null) ? null : byChannel.get(channel);
+        if (queue == null) {
             return Collections.emptyList();
         }
         List<RoutePutMessage> messages = new ArrayList<RoutePutMessage>();
-        this.pendingOutbound.get(targetId).get(channel).drainTo(messages);
+        queue.drainTo(messages);
         return messages;
     }
 
