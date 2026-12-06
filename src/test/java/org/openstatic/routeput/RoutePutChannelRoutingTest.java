@@ -504,6 +504,33 @@ public class RoutePutChannelRoutingTest
     }
 
     @Test
+    public void throwingListenerDoesNotSkipLaterListenersOrAbortJoin()
+    {
+        List<String> calls = Collections.synchronizedList(new ArrayList<String>());
+        this.channel.addChannelListener(new RoutePutChannelListener() {
+            public void onJoin(RoutePutChannel c, RoutePutSession s) { throw new IllegalStateException("listener failure"); }
+            public void onLeave(RoutePutChannel c, RoutePutSession s) {}
+        });
+        this.channel.addChannelListener(new RoutePutChannelListener() {
+            public void onJoin(RoutePutChannel c, RoutePutSession s) { calls.add("join"); }
+            public void onLeave(RoutePutChannel c, RoutePutSession s) {}
+        });
+        this.channel.addMessageListener((s, j) -> { throw new IllegalStateException("listener failure"); });
+        this.channel.addMessageListener((s, j) -> calls.add("message"));
+        RecordingSession joiner = new RecordingSession(this.channel, true);
+
+        this.channel.addMember(joiner);
+        RoutePutMessage message = new RoutePutMessage();
+        message.setChannel(this.channel);
+        message.setSource(joiner);
+        message.setLogged(false);
+        this.channel.onMessage(joiner, message);
+
+        assertTrue(this.channel.hasMember(joiner));
+        assertEquals(java.util.Arrays.asList("join", "message"), calls);
+    }
+
+    @Test
     public void propertiesSnapshotSurvivesConcurrentStructuralWrites() throws Exception
     {
         RoutePutRemoteSession remote = remoteMember(member(false));

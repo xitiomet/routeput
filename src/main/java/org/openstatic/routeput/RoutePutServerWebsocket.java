@@ -64,7 +64,11 @@ public class RoutePutServerWebsocket implements RoutePutSession
             
             channel.onMessage(this, jo);
             for (RoutePutMessageListener r : new java.util.ArrayList<RoutePutMessageListener>(this.listeners)) {
-                r.onMessage(this, jo);
+                try {
+                    r.onMessage(this, jo);
+                } catch (Exception e) {
+                    RoutePutServer.logListenerFailure(r, e);
+                }
             }
             if (jo.optMetaField("echo", false) && this.websocketSession != null) {
                 jo.removeMetaField("echo");

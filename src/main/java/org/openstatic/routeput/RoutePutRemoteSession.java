@@ -211,7 +211,11 @@ public class RoutePutRemoteSession implements RoutePutSession
             } else {
                 msgChannel.onMessage(this, m);
                 for (RoutePutMessageListener r : new java.util.ArrayList<RoutePutMessageListener>(RoutePutRemoteSession.this.listeners)) {
-                    r.onMessage(this, m);
+                    try {
+                        r.onMessage(this, m);
+                    } catch (Exception e) {
+                        RoutePutServer.logListenerFailure(r, e);
+                    }
                 }
             }
         } else {

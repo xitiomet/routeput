@@ -137,9 +137,7 @@ public class RoutePutServer implements Runnable
 
         this.routeputDebug = RoutePutChannel.getChannel("routeputDebug");
         // Don't leak secrets into the debug channel's public properties.
-        JSONObject debugSettings = new JSONObject(this.settings.toString());
-        debugSettings.remove("adminPassword");
-        this.routeputDebug.mergeProperties(debugSettings);
+        this.routeputDebug.mergeProperties(this.redactedSettings());
         this.routeputDebug.setPermanent(true);
         // adminPassword in routeput.json is authoritative for routeputDebug: setting it here
         // (even to null/empty) also clears any stale password left in secureProperties.json.
@@ -188,9 +186,23 @@ public class RoutePutServer implements Runnable
         });
     }
     
+    // Copy of the settings safe to log or publish: drops any key that looks like a credential
+    // (adminPassword today), so a secret added to routeput.json later can't leak by default.
+    protected JSONObject redactedSettings()
+    {
+        JSONObject copy = new JSONObject(this.settings.toString());
+        for (String key : new ArrayList<String>(copy.keySet()))
+        {
+            String lc = key.toLowerCase();
+            if (lc.contains("password") || lc.contains("secret") || lc.contains("token"))
+                copy.remove(key);
+        }
+        return copy;
+    }
+
     public void run()
     {
-        logIt("Startup complete, Configuration " + this.settings.toString());
+        logIt("Startup complete, Configuration " + this.redactedSettings().toString());
         this.keep_running = true;
         int tick = 0;
         while(this.keep_running)
@@ -240,7 +252,13 @@ public class RoutePutServer implements Runnable
                 if (s instanceof RoutePutServerWebsocket)
                 {
                     RoutePutServerWebsocket sws = (RoutePutServerWebsocket) s;
-                    sws.ping();
+                    // One bad session must not skip pings (and timeouts) for every session after it.
+                    try
+                    {
+                        sws.ping();
+                    } catch (Exception e) {
+                        logError("ping " + sws.getConnectionId(), e);
+                    }
                 }
             });
         }
@@ -572,6 +590,14 @@ public class RoutePutServer implements Runnable
         }
     }
 
+    // A listener that throws must not skip the listeners after it or abort the caller (e.g. a join).
+    // Written straight to stderr (same log file): routing it through routeputDebug could re-enter the
+    // very listener loop that failed, and some callers hold a channel lock.
+    public static void logListenerFailure(Object listener, Exception e)
+    {
+        System.err.println("Listener " + listener + " threw " + e);
+        e.printStackTrace(System.err);
+    }
     
     public static JSONObject loadJSONObject(File file)
     {

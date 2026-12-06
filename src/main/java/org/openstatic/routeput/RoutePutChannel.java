@@ -633,7 +633,12 @@ public class RoutePutChannel implements RoutePutMessageListener
             if (session.isRootConnection())
                 this.transmitMembers(session);
             listeners.forEach((l) -> {
-                l.onJoin(this, session);
+                try
+                {
+                    l.onJoin(this, session);
+                } catch (Exception e) {
+                    RoutePutServer.logListenerFailure(l, e);
+                }
             });
             this.touch();
         }
@@ -655,7 +660,12 @@ public class RoutePutChannel implements RoutePutMessageListener
             jo.setMetaField("properties", session.getPropertiesSnapshot());
             this.broadcast(jo);
             listeners.forEach((l) -> {
-                l.onLeave(this, session);
+                try
+                {
+                    l.onLeave(this, session);
+                } catch (Exception e) {
+                    RoutePutServer.logListenerFailure(l, e);
+                }
             });
             this.touch();
         }
@@ -919,7 +929,12 @@ public class RoutePutChannel implements RoutePutMessageListener
                 }
             }
             messageListeners.forEach((l) -> {
-                l.onMessage(session, j);
+                try
+                {
+                    l.onMessage(session, j);
+                } catch (Exception e) {
+                    RoutePutServer.logListenerFailure(l, e);
+                }
             });
         } else {
             RoutePutServer.logWarning(this.getName() + " was asked to handle a packet that didnt belong to it! Intended for " + mChan.getName());

@@ -209,6 +209,9 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
     - Session and channel properties locks are leaf locks: acquire nothing else while holding
         them (read `listeners.size()`, `isConnected()` etc. first; `processUpdates` looks up
         `channelsWithMember` after releasing). Iterate listener `Vector`s over a copy.
+    - Listeners run on the caller's thread, each wrapped so one that throws can't skip the rest
+        or abort a join (`RoutePutServer.logListenerFailure`). A listener doing slow work (I/O,
+        network) must hand it off to its own thread; `send()` never blocks (per-connection write queue).
     - The native Linux build has `--enable-monitoring=threaddump`: `kill -3 <pid>` writes every
         thread's stack to `/var/log/routeput.log` without stopping the server. Use it on any hang.
 - `RoutePutServer.saveJSONObject` serializes first, writes a sibling temp file, then atomically
