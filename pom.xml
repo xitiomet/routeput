@@ -288,6 +288,8 @@
                 <buildArg>-H:IncludeResourceBundles=javax.servlet.LocalStrings</buildArg>
                 <buildArg>-H:IncludeResourceBundles=javax.servlet.http.LocalStrings</buildArg>
                 <buildArg>-Dgraal.LogFile=graal.log</buildArg>
+                <!-- `kill -3 <pid>` prints every thread's stack to the log; without it a hung server can't be diagnosed -->
+                <buildArg>--enable-monitoring=threaddump</buildArg>
               </buildArgs>
             </configuration>
           </plugin>

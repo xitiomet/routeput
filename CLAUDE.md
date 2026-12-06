@@ -197,6 +197,20 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
     `optProperty` / `optBooleanProperty`, and anything that iterates, embeds or persists them uses
     `channel.getPropertiesSnapshot()`. `finishHandshake` registers the session before joining its
     channel, so anything that can throw in between (like serializing live properties) strands the client.
+- Lock discipline (a 2026-12-06 production hang came from breaking this):
+    - Never use `parallelStream()` in routing or server code. Fan-outs (broadcast,
+        `transmitMembers`, listeners, the ping sweep) run on the calling thread. Callers often
+        hold a channel or registry lock, and a parallel stream waits on the shared 3-worker
+        `ForkJoinPool` whose workers may need that same lock. That deadlock is invisible to the
+        JVM's deadlock detector and freezes the main loop (stats + pings) and every join/leave.
+    - Never log, broadcast, `send()` or call listeners while holding `RoutePutChannel.class`
+        (`getChannel` logs "Channel created" only after releasing it). Logging routes through
+        `routeputDebug`, and member `send()`s such as `ApiServlet.send` call `getChannel()`.
+    - Session and channel properties locks are leaf locks: acquire nothing else while holding
+        them (read `listeners.size()`, `isConnected()` etc. first; `processUpdates` looks up
+        `channelsWithMember` after releasing). Iterate listener `Vector`s over a copy.
+    - The native Linux build has `--enable-monitoring=threaddump`: `kill -3 <pid>` writes every
+        thread's stack to `/var/log/routeput.log` without stopping the server. Use it on any hang.
 - `RoutePutServer.saveJSONObject` serializes first, writes a sibling temp file, then atomically
     replaces the target (keeping its permissions) and returns `false` on failure, so a failed or
     interrupted save never truncates the last good copy. Files are UTF-8 on both save and load.
