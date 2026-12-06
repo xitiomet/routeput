@@ -1,6 +1,7 @@
 package org.openstatic.routeput;
 
 import org.json.*;
+import org.openstatic.routeput.util.JSONTools;
 import org.eclipse.jetty.websocket.common.WebSocketSession;
 
 import java.beans.PropertyChangeListener;
@@ -94,7 +95,7 @@ public class RoutePutServerWebsocket implements RoutePutSession
             RoutePutMessage resp = new RoutePutMessage();
             resp.setResponse("subscribe", jo);
             resp.setChannel(chan);
-            resp.setMetaField("channelProperties", chan.getProperties());
+            resp.setMetaField("channelProperties", chan.getPropertiesSnapshot());
             resp.setMetaField("channelBlobs", chan.getBlobs());
             this.send(resp);
         } else if (routeputCommand.equals("unsubscribe")) {
@@ -131,7 +132,7 @@ public class RoutePutServerWebsocket implements RoutePutSession
             String key = rpm.optString("key", null);
             if (key != null) {
                 resp.setMetaField("key", key);
-                resp.setMetaField("value", this.defaultChannel.getProperties().opt(key));
+                resp.setMetaField("value", this.defaultChannel.optProperty(key));
             } else {
                 resp.setMetaField("error", "key cannot be null");
             }
@@ -139,12 +140,12 @@ public class RoutePutServerWebsocket implements RoutePutSession
         } else if (routeputCommand.equals("getSessionProperties")) {
             RoutePutMessage resp = new RoutePutMessage();
             resp.setResponse("getProperties", jo);
-            resp.setMetaField("properties", this.properties);
+            resp.setMetaField("properties", JSONTools.snapshot(this.properties));
             this.send(resp);
         } else if (routeputCommand.equals("getChannelProperties")) {
             RoutePutMessage resp = new RoutePutMessage();
             resp.setResponse("getChannelProperties", jo);
-            resp.setMetaField("properties", this.defaultChannel.getProperties());
+            resp.setMetaField("properties", this.defaultChannel.getPropertiesSnapshot());
             this.send(resp);
         } else if (routeputCommand.equals("members")) {
             RoutePutChannel channel = jo.getRoutePutChannel();
@@ -285,7 +286,9 @@ public class RoutePutServerWebsocket implements RoutePutSession
                                         RoutePutPropertyChangeMessage rppcm = new RoutePutPropertyChangeMessage();
                                         rppcm.addUpdate(this, "_ping", oldPing, this.pingTime).processUpdates(this);
                                     } else if (this.pingTime != -1) {
-                                        this.properties.put("_ping", this.pingTime);
+                                        synchronized (this.properties) {
+                                            this.properties.put("_ping", this.pingTime);
+                                        }
                                     }
                                 }
                             }
@@ -394,12 +397,15 @@ public class RoutePutServerWebsocket implements RoutePutSession
     {
         if (props != null)
         {
-            for(String key : props.keySet())
+            synchronized (this.properties)
             {
-                Object oldValue = this.properties.opt(key);
-                Object newValue = props.opt(key);
-                this.properties.put(key, newValue);
-                this.firePropertyChange(key, oldValue, newValue);
+                for(String key : props.keySet())
+                {
+                    Object oldValue = this.properties.opt(key);
+                    Object newValue = props.opt(key);
+                    this.properties.put(key, newValue);
+                    this.firePropertyChange(key, oldValue, newValue);
+                }
             }
         }
     }
@@ -497,8 +503,9 @@ public class RoutePutServerWebsocket implements RoutePutSession
             jo2.setType(RoutePutMessage.TYPE_CONNECTION_ID);
             jo2.setMetaField("connectionId", this.connectionId);
             jo2.setChannel(this.defaultChannel);
-            jo2.setMetaField("properties", this.properties);
-            JSONObject channelProperties = this.defaultChannel.getProperties();
+            jo2.setMetaField("properties", JSONTools.snapshot(this.properties));
+            // Must not throw: that would leave this session registered but never joined to its channel.
+            JSONObject channelProperties = this.defaultChannel.getPropertiesSnapshot();
             int channelPropertiesSize = channelProperties.toString().length();
             boolean propertiesOversized = channelPropertiesSize > 512;
             if (!propertiesOversized)
@@ -680,11 +687,11 @@ public class RoutePutServerWebsocket implements RoutePutSession
         if (this.txPackets > 0) {
             jo.put("tx", this.txPackets);
         }
-        if (RoutePutServer.instance.routeputDebug.getProperties().optBoolean("showLastTxRx", false)) {
+        if (RoutePutServer.instance.routeputDebug.optBooleanProperty("showLastTxRx", false)) {
             jo.put("lastTx", this.lastTxPacket);
             jo.put("lastRx", this.lastRxPacket);
         }
-        jo.put("properties", this.properties);
+        jo.put("properties", JSONTools.snapshot(this.properties));
         jo.put("cookies", this.cookies);
         return jo;
     }
@@ -743,10 +750,13 @@ public class RoutePutServerWebsocket implements RoutePutSession
     @Override
     public JSONObject getProperties()
     {
-        this.properties.put("_remoteIP", this.remoteIP);
-        this.properties.put("_class", "RoutePutServerWebsocket");
-        this.properties.put("_listeners", this.listeners.size());
-        this.properties.put("_connected", this.isConnected());
+        synchronized (this.properties)
+        {
+            this.properties.put("_remoteIP", this.remoteIP);
+            this.properties.put("_class", "RoutePutServerWebsocket");
+            this.properties.put("_listeners", this.listeners.size());
+            this.properties.put("_connected", this.isConnected());
+        }
         return this.properties;
     }
 
@@ -779,7 +789,10 @@ public class RoutePutServerWebsocket implements RoutePutSession
     @Override
     public void firePropertyChange(String key, Object oldValue, Object newValue)
     {
-        this.properties.put(key, newValue);
+        synchronized (this.properties)
+        {
+            this.properties.put(key, newValue);
+        }
         this.propertyChangeSupport.firePropertyChange(key, oldValue, newValue);
     }
 }

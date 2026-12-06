@@ -1,11 +1,14 @@
 package org.openstatic.routeput;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -494,6 +497,96 @@ public class RoutePutChannelRoutingTest
         this.channel.onMessage(sender, message);
 
         assertTrue(parent.received.isEmpty());
+    }
+
+    @Test
+    public void propertiesSnapshotSurvivesConcurrentStructuralWrites() throws Exception
+    {
+        RoutePutRemoteSession remote = remoteMember(member(false));
+        AtomicBoolean done = new AtomicBoolean(false);
+        // Adds then removes 64 keys in turn: the structural churn that broke channelStats().
+        Thread writer = new Thread(() -> {
+            for (int i = 0; !done.get(); i++)
+                remote.firePropertyChange("k" + (i % 64), null, ((i / 64) % 2 == 0) ? i : null);
+        });
+        writer.start();
+        try
+        {
+            long until = System.currentTimeMillis() + 500;
+            while (System.currentTimeMillis() < until)
+            {
+                Iterator<String> keys = remote.getPropertiesSnapshot().keys();
+                while (keys.hasNext())
+                    keys.next();
+            }
+        } finally {
+            done.set(true);
+            writer.join();
+        }
+    }
+
+    @Test
+    public void channelPropertiesSurviveConcurrentPropertyChanges() throws Exception
+    {
+        AtomicBoolean done = new AtomicBoolean(false);
+        Thread writer = new Thread(() -> {
+            for (int i = 0; !done.get(); i++)
+                this.channel.firePropertyChange("k" + (i % 64), null, ((i / 64) % 2 == 0) ? i : null);
+        });
+        writer.start();
+        try
+        {
+            // The handshake and persistence paths: build per-key updates and serialize a copy.
+            long until = System.currentTimeMillis() + 500;
+            while (System.currentTimeMillis() < until)
+            {
+                RoutePutPropertyChangeMessage.buildSmallUpdatesFor(this.channel);
+                assertNotNull(this.channel.getPropertiesSnapshot().toString());
+            }
+        } finally {
+            done.set(true);
+            writer.join();
+        }
+    }
+
+    @Test
+    public void failedPropertiesSaveKeepsLastGoodFile() throws Exception
+    {
+        File file = File.createTempFile("routeput-props", ".json");
+        try
+        {
+            assertTrue(RoutePutServer.saveJSONObject(file, new JSONObject().put("title", "kept")));
+            JSONObject unwritable = new JSONObject().put("bad", new Object() {
+                @Override
+                public String toString()
+                {
+                    throw new IllegalStateException("serialization failure");
+                }
+            });
+            assertFalse(RoutePutServer.saveJSONObject(file, unwritable));
+            assertEquals("kept", RoutePutServer.loadJSONObject(file).optString("title"));
+        } finally {
+            file.delete();
+        }
+    }
+
+    @Test
+    public void savedPropertiesRoundTripNonAsciiAcrossReloads() throws Exception
+    {
+        File file = File.createTempFile("routeput-props", ".json");
+        try
+        {
+            String title = "Caf\u00e9 \uD83D\uDCFB";
+            JSONObject props = new JSONObject().put("title", title);
+            for (int i = 0; i < 3; i++)
+            {
+                assertTrue(RoutePutServer.saveJSONObject(file, props));
+                props = RoutePutServer.loadJSONObject(file);
+            }
+            assertEquals(title, props.getString("title"));
+        } finally {
+            file.delete();
+        }
     }
 
     private RoutePutClient client(boolean matches)

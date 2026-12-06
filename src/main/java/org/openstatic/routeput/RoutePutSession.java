@@ -1,6 +1,7 @@
 package org.openstatic.routeput;
 
 import org.json.JSONObject;
+import org.openstatic.routeput.util.JSONTools;
 import java.beans.PropertyChangeListener;
 
 public interface RoutePutSession
@@ -18,8 +19,16 @@ public interface RoutePutSession
     /* What IP address v4 or v6 did the session originate from, can be null */
     public String getRemoteIP();
     
-    /* return a read only copy of the sessions properties */
+    /* return the session's live properties; other threads mutate it, so writers must hold
+       synchronized (properties) and anything that iterates or serializes it should use
+       getPropertiesSnapshot() instead */
     public JSONObject getProperties();
+
+    /* Deep copy of getProperties() taken under its lock, safe to iterate or embed in a message */
+    public default JSONObject getPropertiesSnapshot()
+    {
+        return JSONTools.snapshot(this.getProperties());
+    }
 
     /* JSONObject version of this session for web api */
     public JSONObject toJSONObject();

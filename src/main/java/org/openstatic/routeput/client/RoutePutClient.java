@@ -61,7 +61,8 @@ public class RoutePutClient implements RoutePutSession, Runnable
     private Vector<RoutePutMessageListener> listeners;
 
     private volatile boolean stayConnected;
-    private JSONObject properties;
+    // Replaced on handshake and mutated across threads; writers lock on the object itself.
+    private volatile JSONObject properties;
     private String remoteIP;
     private boolean collector;
     private volatile Thread keepAliveThread;
@@ -312,7 +313,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
         JSONObject jo = new JSONObject();
         jo.put("connectionId", this.getConnectionId());
         jo.put("defaultChannel", this.getDefaultChannel());
-        jo.put("properties", this.properties);
+        jo.put("properties", JSONTools.snapshot(this.properties));
         // jo.put("_sessionListeners", this.remoteSessionListeners.size());
         return jo;
     }
@@ -439,7 +440,9 @@ public class RoutePutClient implements RoutePutSession, Runnable
             //System.err.println("Server Handed connectionId: " + this.connectionId);
             this.remoteIP = j.getRoutePutMeta().optString("remoteIP", null);
             if (j.hasMetaField("properties")) {
-                this.properties = j.getRoutePutMeta().optJSONObject("properties");
+                JSONObject adopted = j.getRoutePutMeta().optJSONObject("properties");
+                if (adopted != null)
+                    this.properties = adopted;
             }
             if (j.hasMetaField("channelProperties")) {
                 this.getDefaultChannel().mergeProperties(j.getRoutePutMeta().optJSONObject("channelProperties"));
@@ -723,7 +726,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
         RoutePutMessage subscribeMessage = new RoutePutMessage();
         subscribeMessage.setRequest("subscribe");
         subscribeMessage.setChannel(channel);
-        subscribeMessage.setMetaField("properties", this.getProperties());
+        subscribeMessage.setMetaField("properties", this.getPropertiesSnapshot());
         String pw = this.channelPasswords.get(channel.getName());
         if (pw != null) subscribeMessage.setMetaField("password", pw);
         String msgId = subscribeMessage.getMessageId();
@@ -799,7 +802,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
         RoutePutMessage unsubscribeMessage = new RoutePutMessage();
         unsubscribeMessage.setRequest("unsubscribe");
         unsubscribeMessage.setChannel(channel);
-        unsubscribeMessage.setMetaField("properties", this.getProperties());
+        unsubscribeMessage.setMetaField("properties", this.getPropertiesSnapshot());
         String msgId = unsubscribeMessage.getMessageId();
         CompletableFuture<RoutePutChannel> future = new CompletableFuture<RoutePutChannel>();
         this.pendingUnsubscribes.put(msgId, future);
@@ -905,7 +908,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
                 connectionIdMessage.setMetaField("connectionId", RoutePutClient.this.connectionId);
                 connectionIdMessage.setMetaField("collector", RoutePutClient.this.collector);
                 connectionIdMessage.setMetaField("channel", RoutePutClient.this.channel.getName());
-                connectionIdMessage.setMetaField("properties", RoutePutClient.this.getProperties());
+                connectionIdMessage.setMetaField("properties", RoutePutClient.this.getPropertiesSnapshot());
                 String pw = RoutePutClient.this.channelPasswords.get(RoutePutClient.this.channel.getName());
                 if (pw != null) connectionIdMessage.setMetaField("password", pw);
                 RoutePutClient.this.send(connectionIdMessage);
@@ -1044,7 +1047,11 @@ public class RoutePutClient implements RoutePutSession, Runnable
             setPropertyMessage.addUpdate(this, key, oldValue, value);
             this.send(setPropertyMessage);
         } else {
-            this.properties.put(key, value);
+            JSONObject props = this.properties;
+            synchronized (props)
+            {
+                props.put(key, value);
+            }
         }
     }
 
@@ -1062,15 +1069,21 @@ public class RoutePutClient implements RoutePutSession, Runnable
     @Override
     public JSONObject getProperties()
     {
-        this.properties.put("_class", "RoutePutClient");
-        this.properties.put("_version", RoutePutMain.VERSION);
-        this.properties.put("_listeners", this.listeners.size());
-        this.properties.put("_remoteIP", this.remoteIP);
-        this.properties.put("_hostname", RoutePutChannel.getHostname());
-        if (RoutePutMain.args != null)
-            this.properties.put("_args", RoutePutMain.args);
-        this.properties.put("_master", RoutePutChannel.getMasterConnectionId());
-        return this.properties;
+        JSONObject props = this.properties;
+        String hostname = RoutePutChannel.getHostname();
+        String master = RoutePutChannel.getMasterConnectionId();
+        synchronized (props)
+        {
+            props.put("_class", "RoutePutClient");
+            props.put("_version", RoutePutMain.VERSION);
+            props.put("_listeners", this.listeners.size());
+            props.put("_remoteIP", this.remoteIP);
+            props.put("_hostname", hostname);
+            if (RoutePutMain.args != null)
+                props.put("_args", RoutePutMain.args);
+            props.put("_master", master);
+        }
+        return props;
     }
 
     @Override
@@ -1087,7 +1100,11 @@ public class RoutePutClient implements RoutePutSession, Runnable
 
     @Override
     public void firePropertyChange(String key, Object oldValue, Object newValue) {
-        this.properties.put(key, newValue);
+        JSONObject props = this.properties;
+        synchronized (props)
+        {
+            props.put(key, newValue);
+        }
         this.propertyChangeSupport.firePropertyChange(key, oldValue, newValue);
     }
 }

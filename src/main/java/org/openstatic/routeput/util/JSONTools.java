@@ -14,6 +14,19 @@ import org.json.*;
 
 public class JSONTools {
 
+    /* Deep copy of a JSONObject taken while holding its monitor. Shared objects (session
+       properties) are mutated by other threads inside synchronized (jo), so iterate or
+       serialize this copy instead of the live object to avoid ConcurrentModificationException. */
+    public static JSONObject snapshot(JSONObject jo)
+    {
+        if (jo == null)
+            return null;
+        synchronized (jo)
+        {
+            return new JSONObject(jo.toString());
+        }
+    }
+
     /* Starting point for comparing JSONObjects, Arrays and plain old object 
        Will return true of the objects are equal or the first object contains
        all of the components of the second object

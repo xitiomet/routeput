@@ -1,6 +1,7 @@
 package org.openstatic.routeput;
 
 import org.json.*;
+import org.openstatic.routeput.util.JSONTools;
 import org.openstatic.routeput.util.POSTManager;
 
 import javax.servlet.ServletException;
@@ -489,12 +490,12 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
                                 channel.removeProperty(this, token);
                                 response = channel.toJSONObject();
                             } else if ("properties".equals(token)) {
-                                response = channel.getProperties();
+                                response = channel.getPropertiesSnapshot();
                             } else if ("members".equals(token)) {
                                 response = channel.membersAsJSONObject();
                             } else if ("setProperty".equals(token)) {
                                 RoutePutPropertyChangeMessage rppcm = new RoutePutPropertyChangeMessage();
-                                JSONObject channelProperties = channel.getProperties();
+                                JSONObject channelProperties = channel.getPropertiesSnapshot();
                                 request.getParameterMap().forEach((key, value) -> {
                                     if ("true".equals(value[0])) {
                                         rppcm.addUpdate(channel, key, channelProperties.opt(key), true);
@@ -578,9 +579,12 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
                                     RoutePutRemoteSession remoteSession = RoutePutRemoteSession.findRemoteSessionFor(this, srcId);
                                     if (remoteSession != null)
                                     {
-                                        remoteSession.getProperties().put("_receiveManaged", true);
-                                        if (remoteSession.getProperties().has("_blind"))
-                                            remoteSession.getProperties().remove("_blind");
+                                        JSONObject remoteProps = remoteSession.getProperties();
+                                        synchronized (remoteProps)
+                                        {
+                                            remoteProps.put("_receiveManaged", true);
+                                            remoteProps.remove("_blind");
+                                        }
                                     }
                                 }
                             } else if ("blob".equals(token)) {
@@ -736,8 +740,11 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
             JSONObject remoteProps = remoteSession.getProperties();
             if (jo.optMetaField("blind", false))
             {
-                if (!remoteProps.has("_receiveManaged") && !remoteProps.has("_receiveUrl"))
-                    remoteProps.put("_blind", true);
+                synchronized (remoteProps)
+                {
+                    if (!remoteProps.has("_receiveManaged") && !remoteProps.has("_receiveUrl"))
+                        remoteProps.put("_blind", true);
+                }
             }
             if (remoteProps.optBoolean("_blind", false))
                 return;
@@ -795,7 +802,10 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
     @Override
     public JSONObject getProperties() 
     {
-        this.properties.put("_class", "ApiServlet");
+        synchronized (this.properties)
+        {
+            this.properties.put("_class", "ApiServlet");
+        }
         return this.properties;
     }
 
@@ -818,7 +828,7 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
         if (this.txPackets > 0) {
             jo.put("tx", this.txPackets);
         }
-        jo.put("properties", this.properties);
+        jo.put("properties", JSONTools.snapshot(this.properties));
         return jo;
     }
 

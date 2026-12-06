@@ -11,6 +11,7 @@ import java.util.List;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.openstatic.routeput.util.JSONTools;
 
 /*
     This class is meant to represent a remote session in the RoutePut system, 
@@ -29,7 +30,8 @@ public class RoutePutRemoteSession implements RoutePutSession
     private RoutePutSession parent;
     private String remoteIP;
     private RoutePutChannel defaultChannel;
-    private JSONObject properties;
+    // Swapped wholesale on ConnectionStatus; read it once into a local before locking on it.
+    private volatile JSONObject properties;
     private long rxPackets;
     private long txPackets;
     private long lastReceived;
@@ -190,7 +192,9 @@ public class RoutePutRemoteSession implements RoutePutSession
                 boolean connected = m.getRoutePutMeta().optBoolean("connected", false);
                 if (m.hasMetaField("properties"))
                 {
-                    this.properties = m.getRoutePutMeta().optJSONObject("properties");
+                    JSONObject adopted = m.getRoutePutMeta().optJSONObject("properties");
+                    if (adopted != null)
+                        this.properties = adopted;
                 }
                 this.remoteIP = m.getRoutePutMeta().optString("remoteIP", "?.?.?.?");
                 if (this.defaultChannel == null) 
@@ -219,7 +223,11 @@ public class RoutePutRemoteSession implements RoutePutSession
     @Override
     public void firePropertyChange(String key, Object oldValue, Object newValue)
     {
-        this.properties.put(key, newValue);
+        JSONObject props = this.properties;
+        synchronized (props)
+        {
+            props.put(key, newValue);
+        }
         this.propertyChangeSupport.firePropertyChange(key, oldValue, newValue);
     }
 
@@ -399,7 +407,7 @@ public class RoutePutRemoteSession implements RoutePutSession
         }).collect(Collectors.toList());
         jo.put("channels", new JSONArray(channels));
         // jo.put("upgradeHeaders", this.upgradeHeaders);
-        jo.put("properties", this.properties);
+        jo.put("properties", JSONTools.snapshot(this.properties));
         jo.put("idle", getIdle());
         if (this.rxPackets > 0) {
             jo.put("rx", this.rxPackets);
@@ -425,13 +433,19 @@ public class RoutePutRemoteSession implements RoutePutSession
     @Override
     public JSONObject getProperties()
     {
-        if (this.remoteIP != null)
-            this.properties.put("_remoteIP", this.remoteIP);
-        this.properties.put("_parentConnected", this.parent.isConnected());
-        this.properties.put("_parentConnectionId", this.parent.getConnectionId());
-        this.properties.put("_class", "RoutePutRemoteSession");
-        this.properties.put("_listeners", this.listeners.size());
-        return this.properties;
+        JSONObject props = this.properties;
+        boolean parentConnected = this.parent.isConnected();
+        String parentConnectionId = this.parent.getConnectionId();
+        synchronized (props)
+        {
+            if (this.remoteIP != null)
+                props.put("_remoteIP", this.remoteIP);
+            props.put("_parentConnected", parentConnected);
+            props.put("_parentConnectionId", parentConnectionId);
+            props.put("_class", "RoutePutRemoteSession");
+            props.put("_listeners", this.listeners.size());
+        }
+        return props;
     }
 
     @Override

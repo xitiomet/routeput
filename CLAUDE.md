@@ -184,6 +184,23 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
 - The channel tracker evicts any `RoutePutServerWebsocket` found in a channel but not in
     `sessions` via `disconnect()` (closes the socket), never just `removeFromAllChannels`:
     clients only reconnect when their socket actually closes.
+- Session properties (`getProperties()`) are a live org.json `JSONObject` (plain `HashMap`)
+    shared across threads. Every write must hold `synchronized (props)` on that object (as
+    `RoutePutPropertyChangeMessage` does); anything that iterates it or embeds it in a message
+    must use `session.getPropertiesSnapshot()` / `JSONTools.snapshot(props)` instead. org.json's
+    `toString()` swallows a `ConcurrentModificationException` and returns `null`, so an unguarded
+    embed silently drops the message in the writer thread. `RoutePutRemoteSession` and
+    `RoutePutClient` replace their properties object wholesale, so read the field once into a
+    local before locking on it.
+- Channel properties follow the same rule on the `final` `RoutePutChannel.properties`: writes
+    (`firePropertyChange`, `setPermanent`) hold `synchronized (properties)`, single-key reads use
+    `optProperty` / `optBooleanProperty`, and anything that iterates, embeds or persists them uses
+    `channel.getPropertiesSnapshot()`. `finishHandshake` registers the session before joining its
+    channel, so anything that can throw in between (like serializing live properties) strands the client.
+- `RoutePutServer.saveJSONObject` serializes first, writes a sibling temp file, then atomically
+    replaces the target (keeping its permissions) and returns `false` on failure, so a failed or
+    interrupted save never truncates the last good copy. Files are UTF-8 on both save and load.
+    The channel tracker clears `unsavedProperties` before snapshotting and re-arms it on failure.
 - `routeput.js` runs a watchdog: if nothing (not even a server `ping`, every `pingPongSecs`,
     default 20s) arrives within `conn.watchdogMs` (default 90000, `0` disables), it detaches the
     old socket and reconnects, since a half-open socket never fires `onclose`. Keep
@@ -203,6 +220,9 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
     protocols must stay in lockstep.
 
 ## Rules and goals
+
+- Goal: long-running stability is a top priority. The server runs unattended for weeks, so
+    prefer fixes that cannot fail silently, leak, or strand clients over minimal ones.
 
 <!-- Fill in project-specific rules and current goals here. Examples:
 - Rule: chunk size stays at 4096 bytes for base64 blob transfer.

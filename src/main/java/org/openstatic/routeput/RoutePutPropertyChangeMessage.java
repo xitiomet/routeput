@@ -39,7 +39,7 @@ public class RoutePutPropertyChangeMessage extends RoutePutMessage
 
     public static List<RoutePutPropertyChangeMessage> buildSmallUpdatesFor(RoutePutChannel channel)
     {
-        JSONObject properties = channel.getProperties();
+        JSONObject properties = channel.getPropertiesSnapshot();
         Set<String> keys = properties.keySet();
         ArrayList<RoutePutPropertyChangeMessage> messages = new ArrayList<RoutePutPropertyChangeMessage>(keys.size());
         keys.forEach((key) -> {

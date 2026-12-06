@@ -40,8 +40,10 @@ public class RoutePutChannel implements RoutePutMessageListener
     private PropertyChangeSupport propertyChangeSupport;
     private String name;
     private volatile ChannelLog logWriter;
-    private JSONObject properties;
-    private boolean unsavedProperties;
+    // Shared across Jetty, tracker and client threads: write only inside synchronized (properties),
+    // and iterate/serialize/persist only via getPropertiesSnapshot().
+    private final JSONObject properties;
+    private volatile boolean unsavedProperties;
     protected ConcurrentHashMap<String, RoutePutSession> members;
     private long lastAccess;
     private long lastCalcBlobSize;
@@ -124,18 +126,19 @@ public class RoutePutChannel implements RoutePutMessageListener
         this.listeners = new CopyOnWriteArrayList<RoutePutChannelListener>();
         this.messageListeners = new CopyOnWriteArrayList<RoutePutMessageListener>();
         this.collector = null;
-        this.properties = new JSONObject();
         this.unsavedProperties = false;
         this.newChannel = true;
+        JSONObject loadedProperties = null;
         File propertiesFile = this.getPropertiesFile();
         if (propertiesFile != null)
         {
             if (propertiesFile.exists())
             {
-                this.properties = RoutePutServer.loadJSONObject(propertiesFile);
+                loadedProperties = RoutePutServer.loadJSONObject(propertiesFile);
                 this.newChannel = false;
             }
         }
+        this.properties = (loadedProperties != null) ? loadedProperties : new JSONObject();
         File securePropertiesFile = this.getSecurePropertiesFile();
         if (securePropertiesFile != null && securePropertiesFile.exists())
         {
@@ -222,19 +225,34 @@ public class RoutePutChannel implements RoutePutMessageListener
     /* Disable auto-disposing of channel */
     public void setPermanent(boolean v)
     {
-        this.properties.put("permanent", true);
+        synchronized (this.properties)
+        {
+            this.properties.put("permanent", true);
+        }
         saveChannelProperties();
     }
 
     /* will this channel be automatically deleted when idle */
     public boolean isPermanent()
     {
-        return this.properties.optBoolean("permanent", false);
+        return this.optBooleanProperty("permanent", false);
     }
 
     private void saveChannelProperties()
     {
         this.unsavedProperties = true;
+    }
+
+    // Clear the flag before snapshotting so a change racing the write is picked up next tick;
+    // re-arm it if the write fails so we retry instead of silently losing the change.
+    private void persistProperties()
+    {
+        File propertiesFile = this.getPropertiesFile();
+        this.unsavedProperties = false;
+        if (propertiesFile != null && !RoutePutServer.saveJSONObject(propertiesFile, this.getPropertiesSnapshot()))
+        {
+            this.unsavedProperties = true;
+        }
     }
 
     // Keep cached but recalc every 60s
@@ -491,8 +509,7 @@ public class RoutePutChannel implements RoutePutMessageListener
         RoutePutChannel.channels.values().stream().filter(c -> c.unsavedProperties).forEach((c) -> {
             try
             {
-                RoutePutServer.saveJSONObject(c.getPropertiesFile(), c.properties);
-                c.unsavedProperties = false;
+                c.persistProperties();
             } catch (Exception e) {
                 RoutePutServer.logError(e);
             }
@@ -608,7 +625,8 @@ public class RoutePutChannel implements RoutePutMessageListener
             jo.setType(RoutePutMessage.TYPE_CONNECTION_STATUS);
             jo.setMetaField("connected", true);
             jo.setMetaField("remoteIP", session.getRemoteIP());
-            jo.setMetaField("properties", session.getProperties());
+            // Embed a copy: writer threads serialize this later while the live object keeps changing.
+            jo.setMetaField("properties", session.getPropertiesSnapshot());
             this.broadcast(jo);
             if (session.isRootConnection())
                 this.transmitMembers(session);
@@ -632,7 +650,7 @@ public class RoutePutChannel implements RoutePutMessageListener
             jo.setType(RoutePutMessage.TYPE_CONNECTION_STATUS);
             jo.setMetaField("connected", false);
             jo.setMetaField("remoteIP", session.getRemoteIP());
-            jo.setMetaField("properties", session.getProperties());
+            jo.setMetaField("properties", session.getPropertiesSnapshot());
             this.broadcast(jo);
             listeners.parallelStream().forEach((l) -> {
                 l.onLeave(this, session);
@@ -700,7 +718,7 @@ public class RoutePutChannel implements RoutePutMessageListener
                 jo.setType(RoutePutMessage.TYPE_CONNECTION_STATUS);
                 jo.setMetaField("connected", true);
                 jo.setMetaField("remoteIP", m.getRemoteIP());
-                jo.setMetaField("properties", m.getProperties());
+                jo.setMetaField("properties", m.getPropertiesSnapshot());
                 session.send(jo);
             }
         });
@@ -717,7 +735,7 @@ public class RoutePutChannel implements RoutePutMessageListener
                 ChannelLog logWriter = this.logWriter;
                 try
                 {
-                    if (logWriter != null && this.properties.optBoolean("log", true))
+                    if (logWriter != null && this.optBooleanProperty("log", true))
                     {
                         logWriter.write(j.copyWithTimestampAdded().toString());
                     }
@@ -749,7 +767,12 @@ public class RoutePutChannel implements RoutePutMessageListener
                     {
                         JSONObject sessionProps = session.getProperties();
                         if (sessionProps != null)
-                        sessionProps.put(messageMetaKey, rssi);
+                        {
+                            synchronized (sessionProps)
+                            {
+                                sessionProps.put(messageMetaKey, rssi);
+                            }
+                        }
                     }
                 }
             }
@@ -765,7 +788,7 @@ public class RoutePutChannel implements RoutePutMessageListener
                     if (!"".equals(k))
                     {
                         Object v = storeRequest.opt(k);
-                        Object oldValue = this.properties.opt(k);
+                        Object oldValue = this.optProperty(k);
                         Object newValue = v;
                         if (v instanceof String)
                             newValue = j.getPathValue((String) v);
@@ -1067,7 +1090,7 @@ public class RoutePutChannel implements RoutePutMessageListener
             setChannelPropertyMessage.setChannel(this);
             for(String key : props.keySet())
             {
-                Object oldValue = this.properties.opt(key);
+                Object oldValue = this.optProperty(key);
                 Object newValue = props.opt(key);
                 setChannelPropertyMessage.addUpdate(this, key, oldValue, newValue);
                 this.firePropertyChange(key, oldValue, newValue);
@@ -1078,7 +1101,7 @@ public class RoutePutChannel implements RoutePutMessageListener
 
     public void setProperty(String key, Object value)
     {
-        Object oldValue = this.properties.opt(key);        
+        Object oldValue = this.optProperty(key);
         RoutePutPropertyChangeMessage setChannelPropertyMessage = new RoutePutPropertyChangeMessage();
         setChannelPropertyMessage.addUpdate(this, key, oldValue, value);
         setChannelPropertyMessage.processUpdates(null);
@@ -1086,37 +1109,65 @@ public class RoutePutChannel implements RoutePutMessageListener
 
     protected void firePropertyChange(String key, Object oldValue, Object newValue)
     {
-        if (newValue == null)
+        synchronized (this.properties)
         {
-            this.properties.remove(key);
-        } else {
-            Object oldValueHeld = this.properties.opt(key);
-            if (oldValueHeld instanceof JSONObject && newValue instanceof JSONObject)
+            if (newValue == null)
             {
-                // Lets merge with the old json if that's what they sent!
-                JSONObject existingJSON = (JSONObject) oldValueHeld;
-                JSONObject newJSON = (JSONObject) newValue;
-                this.properties.put(key, JSONTools.mergeJSONObjects(existingJSON, newJSON));
+                this.properties.remove(key);
             } else {
-                // Not JSON just overwrite the property
-                this.properties.put(key, newValue);
+                Object oldValueHeld = this.properties.opt(key);
+                if (oldValueHeld instanceof JSONObject && newValue instanceof JSONObject)
+                {
+                    // Lets merge with the old json if that's what they sent!
+                    JSONObject existingJSON = (JSONObject) oldValueHeld;
+                    JSONObject newJSON = (JSONObject) newValue;
+                    this.properties.put(key, JSONTools.mergeJSONObjects(existingJSON, newJSON));
+                } else {
+                    // Not JSON just overwrite the property
+                    this.properties.put(key, newValue);
+                }
             }
         }
+        // Listeners run outside the lock so they can't deadlock against another channel or session.
         this.propertyChangeSupport.firePropertyChange(key, oldValue, newValue);
         this.saveChannelProperties();
     }
 
     public void removeProperty(RoutePutSession session, String key)
     {
-        Object oldValue = this.properties.opt(key);        
+        Object oldValue = this.optProperty(key);
         RoutePutPropertyChangeMessage setChannelPropertyMessage = new RoutePutPropertyChangeMessage();
         setChannelPropertyMessage.addUpdate(this, key, oldValue, null);
         setChannelPropertyMessage.processUpdates(session);
     }
 
+    /* The live properties object. Other threads mutate it, so hold synchronized (properties)
+       for any access, or use optProperty()/getPropertiesSnapshot() instead */
     public JSONObject getProperties()
     {
         return this.properties;
+    }
+
+    /* Deep copy taken under the lock, safe to iterate, embed in a message or write to disk */
+    public JSONObject getPropertiesSnapshot()
+    {
+        return JSONTools.snapshot(this.properties);
+    }
+
+    public Object optProperty(String key)
+    {
+        synchronized (this.properties)
+        {
+            return this.properties.opt(key);
+        }
+    }
+
+    public boolean optBooleanProperty(String key, boolean defaultValue)
+    {
+        synchronized (this.properties)
+        {
+            return this.properties.optBoolean(key, defaultValue);
+        }
     }
 
     public void setChannelPassword(String password)
@@ -1274,7 +1325,7 @@ public class RoutePutChannel implements RoutePutMessageListener
 
     private void hibernate()
     {
-        RoutePutServer.saveJSONObject(this.getPropertiesFile(), this.properties);
+        RoutePutServer.saveJSONObject(this.getPropertiesFile(), this.getPropertiesSnapshot());
         RoutePutServer.logIt("Channel \"" + this.getName() + "\" moved to cold storage, because of idle");
         ChannelLog logWriter = this.logWriter;
         if (logWriter != null)
@@ -1304,7 +1355,7 @@ public class RoutePutChannel implements RoutePutMessageListener
         //jo.put("blobs", this.getBlobs());
         jo.put("totalBlobBytes", this.totalBlobStorageUseBytes());
         jo.put("memberCount", this.memberCount());
-        jo.put("properties", this.getProperties());
+        jo.put("properties", this.getPropertiesSnapshot());
         jo.put("msgTxPerSecond", this.msgTxPerSecond);
         jo.put("msgRxPerSecond", this.msgRxPerSecond);
         jo.put("pingAvg", this.pingAvg);

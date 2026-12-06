@@ -6,10 +6,13 @@ import org.openstatic.routeput.client.RoutePutClient;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import java.util.ArrayList;
 import java.util.Date;
@@ -333,7 +336,10 @@ public class RoutePutServer implements Runnable
             while(members.hasNext())
             {
                 RoutePutSession member = members.next();
-                JSONObject memberProps = member.getProperties();
+                // Other threads add/remove keys on the live object, so walk a locked copy.
+                JSONObject memberProps = member.getPropertiesSnapshot();
+                if (memberProps == null)
+                    continue;
                 Iterator<String> memberPropsKeys = memberProps.keys();
                 while (memberPropsKeys.hasNext())
                 {
@@ -423,31 +429,57 @@ public class RoutePutServer implements Runnable
     {
         try
         {
-            FileInputStream fis = new FileInputStream(file);
-            StringBuilder builder = new StringBuilder();
-            int ch;
-            while((ch = fis.read()) != -1){
-                builder.append((char)ch);
-            }
-            fis.close();
-            JSONObject props = new JSONObject(builder.toString());
+            // Files are written as UTF-8; decoding byte-by-byte re-encoded non-ASCII on every reload.
+            String data = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            JSONObject props = new JSONObject(data);
             return props;
         } catch (Exception e) {
             return new JSONObject();
         }
     }
 
-    public static void saveJSONObject(File file, JSONObject obj)
+    /* Returns false (and leaves any existing file untouched) if the object could not be written */
+    public static boolean saveJSONObject(File file, JSONObject obj)
     {
+        if (file == null || obj == null)
+            return false;
+        Path temp = null;
         try
         {
-            FileOutputStream fos = new FileOutputStream(file);
-            PrintStream ps = new PrintStream(fos);
-            ps.print(obj.toString(2));
-            ps.close();
-            fos.close();
+            // Serialize before touching the file so a failure can never truncate the last good copy.
+            byte[] data = obj.toString(2).getBytes(StandardCharsets.UTF_8);
+            Path target = file.toPath();
+            // java.io's temp file honors the umask (nio's is owner-only), matching what a plain write created.
+            temp = File.createTempFile(file.getName(), ".tmp", file.getAbsoluteFile().getParentFile()).toPath();
+            Files.write(temp, data);
+            if (Files.exists(target))
+            {
+                // Keep any permissions set on the existing file across the replace.
+                try
+                {
+                    Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(target));
+                } catch (UnsupportedOperationException | IOException e) {}
+            }
+            // Swap in whole so a crash mid-write leaves either the old or the new file, never a partial one.
+            try
+            {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            temp = null;
+            return true;
         } catch (Exception e) {
             logError(e);
+            return false;
+        } finally {
+            if (temp != null)
+            {
+                try
+                {
+                    Files.deleteIfExists(temp);
+                } catch (IOException e) {}
+            }
         }
     }
     
