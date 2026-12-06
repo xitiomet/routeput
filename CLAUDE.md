@@ -218,6 +218,11 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
     at the top of the class alongside the existing declarations.
 - When changing message flows, update both Java and JS ends together; the two
     protocols must stay in lockstep.
+- The HTTP API (`ApiServlet`) is UTF-8 both ways: responses declare `charset=utf-8`, and request
+    bodies with no declared charset are decoded as UTF-8 via `defaultRequestToUTF8`, which must run
+    before any `getReader()`/`getParameter()` call. Never reintroduce `iso-8859-1`: org.json leaves
+    non-ASCII unescaped, so anything outside Latin-1 is lost as `?`. Blob downloads and the bundled
+    UI (`InterfaceServlet`) label `text/*` as UTF-8 and send binary types with no charset.
 
 ## Rules and goals
 

@@ -278,9 +278,10 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
     @Override
     protected void doPost(HttpServletRequest request, HttpServletResponse httpServletResponse)
             throws ServletException, IOException {
+        defaultRequestToUTF8(request);
         httpServletResponse.setContentType("text/javascript");
         httpServletResponse.setStatus(HttpServletResponse.SC_OK);
-        httpServletResponse.setCharacterEncoding("iso-8859-1");
+        httpServletResponse.setCharacterEncoding("UTF-8");
         httpServletResponse.addHeader("Server", "Routeput " + RoutePutMain.VERSION);
         String target = request.getPathInfo().replace("+", " ");
         String remoteIP = request.getRemoteAddr();
@@ -446,12 +447,22 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
         return true;
     }
 
+    // Bodies are JSON, which is UTF-8 (RFC 8259); without this an undeclared charset (text/plain,
+    // curl -d, no Content-Type) falls back to the servlet default ISO-8859-1. Must run before any
+    // getReader()/getParameter() call.
+    private static void defaultRequestToUTF8(HttpServletRequest request) throws IOException
+    {
+        if (request.getCharacterEncoding() == null)
+            request.setCharacterEncoding("UTF-8");
+    }
+
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse httpServletResponse)
             throws ServletException, IOException {
+        defaultRequestToUTF8(request);
         httpServletResponse.setContentType("text/javascript");
         httpServletResponse.setStatus(HttpServletResponse.SC_OK);
-        httpServletResponse.setCharacterEncoding("iso-8859-1");
+        httpServletResponse.setCharacterEncoding("UTF-8");
         httpServletResponse.addHeader("Server", "Routeput " + RoutePutMain.VERSION);
         String target = request.getPathInfo().replace("+", " ");
         String remoteIP = request.getRemoteAddr();
@@ -592,7 +603,8 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
                                 String contentType = BLOBManager.getContentTypeFor(token);
                                 httpServletResponse.setContentType(contentType);
                                 httpServletResponse.setStatus(HttpServletResponse.SC_OK);
-                                httpServletResponse.setCharacterEncoding("iso-8859-1");
+                                // Stored bytes are served as-is: label text as UTF-8 (what clients upload), binary with no charset.
+                                httpServletResponse.setCharacterEncoding(contentType.startsWith("text/") ? "UTF-8" : null);
                                 BLOBFile blob = channel.getBLOB(token).get();
                                 InputStream inputStream = new FileInputStream(blob);
                                 OutputStream output = httpServletResponse.getOutputStream();

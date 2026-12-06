@@ -37,11 +37,14 @@ public class InterfaceServlet extends HttpServlet
             String contentType = BLOBManager.getContentTypeFor(target);            
             httpServletResponse.setContentType(contentType);
             httpServletResponse.setStatus(HttpServletResponse.SC_OK);
-            httpServletResponse.setCharacterEncoding("iso-8859-1");
-            InputStream inputStream = getClass().getResourceAsStream(target);
-            OutputStream output = httpServletResponse.getOutputStream();
-            inputStream.transferTo(output);
-            output.flush();
+            // Bundled text resources are UTF-8; binary ones get no charset.
+            httpServletResponse.setCharacterEncoding(contentType.startsWith("text/") ? "UTF-8" : null);
+            try (InputStream inputStream = getClass().getResourceAsStream(target))
+            {
+                OutputStream output = httpServletResponse.getOutputStream();
+                inputStream.transferTo(output);
+                output.flush();
+            }
         } else {
             httpServletResponse.setStatus(HttpServletResponse.SC_NOT_FOUND);
 
