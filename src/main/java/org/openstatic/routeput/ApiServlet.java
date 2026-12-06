@@ -637,7 +637,17 @@ public class ApiServlet extends HttpServlet implements RoutePutSession
                 response.put("uptime", RoutePutMain.getUptime());
                 response.put("hostname", RoutePutChannel.getHostname());
                 if (RoutePutServer.instance != null)
+                {
                     response.put("networkStats", RoutePutServer.instance.networkStats());
+                    // From the background disk scan (refreshed every minute); absent until the first scan finishes.
+                    JSONObject disk = RoutePutServer.instance.diskStats();
+                    if (disk != null)
+                    {
+                        response.put("diskBytesUsed", disk.getLong("totalBytes"));
+                        if (disk.has("freeBytes"))
+                            response.put("diskBytesFree", disk.getLong("freeBytes"));
+                    }
+                }
             }
         } catch (Exception x) {
             RoutePutServer.logError("doGET API", x);

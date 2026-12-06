@@ -10,14 +10,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.EnumSet;
 import java.util.Iterator;
 import java.text.SimpleDateFormat;
@@ -62,6 +66,14 @@ public class RoutePutServer implements Runnable
     private long totalTxBytes;
     private long rxBytesPerSecond;
     private long txBytesPerSecond;
+    // Disk use of blob/ and channel/, refreshed off-thread every DISK_SCAN_INTERVAL_MS.
+    private static final long DISK_SCAN_INTERVAL_MS = 60000L;
+    private final AtomicBoolean diskScanRunning = new AtomicBoolean(false);
+    private volatile long lastDiskScanAt;
+    private volatile long diskScannedAt;
+    private volatile long blobDiskBytes;
+    private volatile long channelDiskBytes;
+    private volatile long diskFreeBytes = -1;
 
     public static class HeaderAddingFilter implements Filter
     {
@@ -198,11 +210,18 @@ public class RoutePutServer implements Runnable
     public void everySecond(int tick) throws Exception
     {
         this.sampleNetworkStats();
+        if ((System.currentTimeMillis() - this.lastDiskScanAt) >= DISK_SCAN_INTERVAL_MS)
+        {
+            this.startDiskScan();
+        }
         if (this.routeputDebug != null)
         {
             RoutePutMessage jo = new RoutePutMessage();
             jo.put("channelStats", this.channelStats());
             jo.put("networkStats", this.networkStats());
+            JSONObject diskStats = this.diskStats();
+            if (diskStats != null)
+                jo.put("diskStats", diskStats);
             jo.setChannel(this.routeputDebug);
             jo.setLogged(false);
             this.routeputDebug.onMessage(null, jo);
@@ -318,6 +337,133 @@ public class RoutePutServer implements Runnable
         jo.put("txRate", this.txBytesPerSecond);
         jo.put("uptime", RoutePutMain.getUptime());
         return jo;
+    }
+
+    // Last completed disk scan, or null until the first one finishes.
+    public JSONObject diskStats()
+    {
+        if (this.diskScannedAt == 0)
+            return null;
+        long blob = this.blobDiskBytes;
+        long channel = this.channelDiskBytes;
+        long free = this.diskFreeBytes;
+        JSONObject jo = new JSONObject();
+        jo.put("blobBytes", blob);
+        jo.put("channelBytes", channel);
+        jo.put("totalBytes", blob + channel);
+        if (free >= 0)
+            jo.put("freeBytes", free);
+        jo.put("scannedAt", this.diskScannedAt);
+        return jo;
+    }
+
+    // Walking large or network-mounted folders can be slow, so it runs on its own thread: never on
+    // this tick (pings) or the common pool (channel broadcasts). A round is skipped while one is running.
+    private void startDiskScan()
+    {
+        if (!this.diskScanRunning.compareAndSet(false, true))
+            return;
+        this.lastDiskScanAt = System.currentTimeMillis();
+        try
+        {
+            Thread scanner = new Thread(() -> {
+                try
+                {
+                    Path blob = rootPath(BLOBManager.getBlobRoot());
+                    Path channel = rootPath(this.channelRoot);
+                    // Each walk skips the other root if nested inside it, so nothing is counted twice.
+                    long blobBytes = directorySize(blob, channel);
+                    long channelBytes = (channel != null && channel.equals(blob)) ? 0 : directorySize(channel, blob);
+                    this.blobDiskBytes = blobBytes;
+                    this.channelDiskBytes = channelBytes;
+                    this.diskFreeBytes = usableSpace(blob, channel);
+                    this.diskScannedAt = System.currentTimeMillis();
+                } catch (Exception e) {
+                    logError("disk usage scan", e);
+                } finally {
+                    this.diskScanRunning.set(false);
+                }
+            }, "routeput-disk-scan");
+            scanner.setDaemon(true);
+            scanner.start();
+        } catch (Throwable t) {
+            // Not worth losing the server loop over; reset so the next interval retries.
+            this.diskScanRunning.set(false);
+            System.err.println("Disk usage scan could not start: " + t);
+        }
+    }
+
+    private static Path rootPath(File root)
+    {
+        if (root == null || !root.isDirectory())
+            return null;
+        try
+        {
+            return root.toPath().toRealPath();
+        } catch (IOException e) {
+            return root.toPath().toAbsolutePath().normalize();
+        }
+    }
+
+    // Space this process can still write where the roots live (honors quotas and reserved blocks).
+    // Roots on different filesystems report the smaller, since whichever fills first is what breaks.
+    // -1 if none could be read.
+    private static long usableSpace(Path... roots)
+    {
+        long free = -1;
+        for (Path root : roots)
+        {
+            if (root == null)
+                continue;
+            try
+            {
+                long usable = Files.getFileStore(root).getUsableSpace();
+                free = (free < 0) ? usable : Math.min(free, usable);
+            } catch (IOException | SecurityException e) {}
+        }
+        return free;
+    }
+
+    // Total bytes of regular files under root, skipping the exclude subtree. Symlinks are not followed.
+    static long directorySize(final Path root, final Path exclude)
+    {
+        if (root == null || !Files.isDirectory(root))
+            return 0;
+        final long[] total = { 0 };
+        try
+        {
+            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs)
+                {
+                    if (exclude != null && !dir.equals(root) && dir.equals(exclude))
+                        return FileVisitResult.SKIP_SUBTREE;
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                {
+                    if (attrs.isRegularFile())
+                        total[0] += attrs.size();
+                    return FileVisitResult.CONTINUE;
+                }
+
+                // Blob sweeps and log cleanup delete files mid-walk; skip them instead of aborting.
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc)
+                {
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path dir, IOException exc)
+                {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {}
+        return total[0];
     }
     
     public JSONObject channelStats()

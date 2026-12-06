@@ -1,8 +1,12 @@
 package org.openstatic.routeput;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -586,6 +590,30 @@ public class RoutePutChannelRoutingTest
             assertEquals(title, props.getString("title"));
         } finally {
             file.delete();
+        }
+    }
+
+    @Test
+    public void directorySizeCountsNestedRootOnceAndIgnoresSymlinks() throws Exception
+    {
+        Path channelRoot = Files.createTempDirectory("routeput-channel");
+        try
+        {
+            Path blobRoot = Files.createDirectories(channelRoot.resolve("blob"));
+            Files.write(Files.createDirectories(channelRoot.resolve("lobby")).resolve("properties.json"), new byte[100]);
+            Files.write(blobRoot.resolve("x.bin"), new byte[1000]);
+            try
+            {
+                Files.createSymbolicLink(channelRoot.resolve("loop"), channelRoot);
+            } catch (UnsupportedOperationException | IOException e) {}
+            assertEquals(100, RoutePutServer.directorySize(channelRoot, blobRoot));
+            assertEquals(1000, RoutePutServer.directorySize(blobRoot, channelRoot));
+            assertEquals(0, RoutePutServer.directorySize(channelRoot.resolve("missing"), null));
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(channelRoot))
+            {
+                paths.sorted(Comparator.reverseOrder()).forEach((p) -> p.toFile().delete());
+            }
         }
     }
 

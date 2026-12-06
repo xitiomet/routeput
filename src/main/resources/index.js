@@ -140,6 +140,13 @@ routeput.onmessage = function (member, messageType, jsonObject) {
         if (net.hasOwnProperty('uptime'))
             document.getElementById('serverUptime').textContent = formatUptime(net.uptime);
     }
+    if (jsonObject.hasOwnProperty('diskStats'))
+    {
+        var disk = jsonObject.diskStats;
+        var diskEl = document.getElementById('serverDisk');
+        diskEl.textContent = formatBytes(disk.totalBytes);
+        diskEl.title = "blob/: " + formatBytes(disk.blobBytes) + ", channel/: " + formatBytes(disk.channelBytes) + " (refreshed every minute)";
+    }
     if (messageType == "info")
     {
         logIt(jsonObject.text);
