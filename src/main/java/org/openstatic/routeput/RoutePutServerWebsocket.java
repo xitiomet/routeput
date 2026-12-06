@@ -63,9 +63,9 @@ public class RoutePutServerWebsocket implements RoutePutSession
             RoutePutChannel channel = jo.getRoutePutChannel();
             
             channel.onMessage(this, jo);
-            this.listeners.parallelStream().forEach((r) -> {
+            for (RoutePutMessageListener r : new java.util.ArrayList<RoutePutMessageListener>(this.listeners)) {
                 r.onMessage(this, jo);
-            });
+            }
             if (jo.optMetaField("echo", false) && this.websocketSession != null) {
                 jo.removeMetaField("echo");
                 send(jo);
@@ -397,15 +397,15 @@ public class RoutePutServerWebsocket implements RoutePutSession
     {
         if (props != null)
         {
-            synchronized (this.properties)
+            for(String key : props.keySet())
             {
-                for(String key : props.keySet())
+                Object oldValue;
+                synchronized (this.properties)
                 {
-                    Object oldValue = this.properties.opt(key);
-                    Object newValue = props.opt(key);
-                    this.properties.put(key, newValue);
-                    this.firePropertyChange(key, oldValue, newValue);
+                    oldValue = this.properties.opt(key);
                 }
+                // firePropertyChange stores the value under the lock, then notifies outside it.
+                this.firePropertyChange(key, oldValue, props.opt(key));
             }
         }
     }
@@ -750,12 +750,15 @@ public class RoutePutServerWebsocket implements RoutePutSession
     @Override
     public JSONObject getProperties()
     {
+        // Read these first: the properties lock must stay a leaf (nothing else acquired while held).
+        int listenerCount = this.listeners.size();
+        boolean connected = this.isConnected();
         synchronized (this.properties)
         {
             this.properties.put("_remoteIP", this.remoteIP);
             this.properties.put("_class", "RoutePutServerWebsocket");
-            this.properties.put("_listeners", this.listeners.size());
-            this.properties.put("_connected", this.isConnected());
+            this.properties.put("_listeners", listenerCount);
+            this.properties.put("_connected", connected);
         }
         return this.properties;
     }

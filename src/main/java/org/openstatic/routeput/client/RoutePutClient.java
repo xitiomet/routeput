@@ -519,7 +519,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
             if (deliverLocally)
             {
                 RoutePutMessage delivery = j.hasMetaField("where") && !j.hasTargetId() ? j.forTarget(this) : j;
-                RoutePutClient.this.listeners.parallelStream().forEach((r) -> {
+                for (RoutePutMessageListener r : new java.util.ArrayList<RoutePutMessageListener>(RoutePutClient.this.listeners)) {
                     try
                     {
                         r.onMessage(this, delivery);
@@ -527,7 +527,7 @@ public class RoutePutClient implements RoutePutSession, Runnable
                         RoutePutException rp4 = new RoutePutException("Exception in message listener " + r.toString(), e);
                         this.transmit(rp4.toRoutePutMessage());
                     }
-                });
+                }
             }
         }
     }
@@ -1070,13 +1070,15 @@ public class RoutePutClient implements RoutePutSession, Runnable
     public JSONObject getProperties()
     {
         JSONObject props = this.properties;
+        // Read these first: the properties lock must stay a leaf (nothing else acquired while held).
         String hostname = RoutePutChannel.getHostname();
         String master = RoutePutChannel.getMasterConnectionId();
+        int listenerCount = this.listeners.size();
         synchronized (props)
         {
             props.put("_class", "RoutePutClient");
             props.put("_version", RoutePutMain.VERSION);
-            props.put("_listeners", this.listeners.size());
+            props.put("_listeners", listenerCount);
             props.put("_remoteIP", this.remoteIP);
             props.put("_hostname", hostname);
             if (RoutePutMain.args != null)

@@ -189,14 +189,18 @@ public class RoutePutPropertyChangeMessage extends RoutePutMessage
                                             joUpdate.put("old", currentValue);
                                         // OK the new value is different then the current, lets fire that change...
                                         receivingSession.firePropertyChange(key, currentValue, newValue);
-                                        // Find every channel this session is a member of and broadcast its update
-                                        Collection<RoutePutChannel> rpcc = RoutePutChannel.channelsWithMember(receivingSession);
-                                        rpcc.forEach((channel) -> {
-                                            if (!channelsInvolved.contains(channel))
-                                                channelsInvolved.add(channel);
-                                        });
                                         handled = true;
                                     }
+                                }
+                                // Outside the lock: properties locks must never be held while taking the registry lock.
+                                if (handled)
+                                {
+                                    // Find every channel this session is a member of and broadcast its update
+                                    Collection<RoutePutChannel> rpcc = RoutePutChannel.channelsWithMember(receivingSession);
+                                    rpcc.forEach((channel) -> {
+                                        if (!channelsInvolved.contains(channel))
+                                            channelsInvolved.add(channel);
+                                    });
                                 }
                             }
                         }
@@ -209,6 +213,7 @@ public class RoutePutPropertyChangeMessage extends RoutePutMessage
                             {
                                 rprs.touch();
                                 JSONObject rsProp = rprs.getProperties();
+                                boolean changed = false;
                                 synchronized (rsProp)
                                 {
                                     Object currentValue = rsProp.opt(key);
@@ -221,12 +226,16 @@ public class RoutePutPropertyChangeMessage extends RoutePutMessage
                                             joUpdate.put("old", currentValue);
                                         // OK the new value is different then the current, lets fire that change...
                                         rprs.firePropertyChange(key, currentValue, newValue);
-                                        Collection<RoutePutChannel> rpcc = RoutePutChannel.channelsWithMember(rprs);
-                                        rpcc.forEach((channel) -> {
-                                            if (!channelsInvolved.contains(channel))
-                                                channelsInvolved.add(channel);
-                                        });
+                                        changed = true;
                                     }
+                                }
+                                if (changed)
+                                {
+                                    Collection<RoutePutChannel> rpcc = RoutePutChannel.channelsWithMember(rprs);
+                                    rpcc.forEach((channel) -> {
+                                        if (!channelsInvolved.contains(channel))
+                                            channelsInvolved.add(channel);
+                                    });
                                 }
                             }
                         }

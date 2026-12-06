@@ -234,7 +234,9 @@ public class RoutePutServer implements Runnable
             {
                 logIt("ping/pong sweep triggered");
             }
-            RoutePutServer.this.sessions.values().parallelStream().forEach((s) -> {
+            // On this thread, not a parallel stream: a timed-out ping disconnects and takes channel
+            // locks, which must never happen on shared pool workers that lock holders may wait on.
+            RoutePutServer.this.sessions.values().forEach((s) -> {
                 if (s instanceof RoutePutServerWebsocket)
                 {
                     RoutePutServerWebsocket sws = (RoutePutServerWebsocket) s;

@@ -111,7 +111,6 @@ public class RoutePutChannel implements RoutePutMessageListener
     /* Nobody should ever create a RoutePutChannel! it should always be pulled by static method getChannel() */
     private RoutePutChannel(String name)
     {
-        RoutePutServer.logIt("Channel created " + name);
         this.propertyChangeSupport = new PropertyChangeSupport(this);
         this.msgTxPerSecond = 0;
         this.msgRxPerSecond = 0;
@@ -457,7 +456,7 @@ public class RoutePutChannel implements RoutePutMessageListener
     {
         RoutePutChannel.cleanLogs();
         // Go through each channel and update its stats for the debug stream
-        RoutePutChannel.channels.values().parallelStream().forEach((c) ->
+        RoutePutChannel.channels.values().forEach((c) ->
         {
             c.msgTxPerSecond = c.messagesTx;
             c.messagesTx = 0;
@@ -470,10 +469,13 @@ public class RoutePutChannel implements RoutePutMessageListener
             {
                 RoutePutSession member = si.next();
                 JSONObject props = member.getProperties();
-                if (props.has("_ping"))
+                synchronized (props)
                 {
-                    pingTotal += props.optInt("_ping");
-                    pingCount++;
+                    if (props.has("_ping"))
+                    {
+                        pingTotal += props.optInt("_ping");
+                        pingCount++;
+                    }
                 }
             }
             c.pingAvg = (int) (pingTotal / pingCount);
@@ -630,7 +632,7 @@ public class RoutePutChannel implements RoutePutMessageListener
             this.broadcast(jo);
             if (session.isRootConnection())
                 this.transmitMembers(session);
-            listeners.parallelStream().forEach((l) -> {
+            listeners.forEach((l) -> {
                 l.onJoin(this, session);
             });
             this.touch();
@@ -652,7 +654,7 @@ public class RoutePutChannel implements RoutePutMessageListener
             jo.setMetaField("remoteIP", session.getRemoteIP());
             jo.setMetaField("properties", session.getPropertiesSnapshot());
             this.broadcast(jo);
-            listeners.parallelStream().forEach((l) -> {
+            listeners.forEach((l) -> {
                 l.onLeave(this, session);
             });
             this.touch();
@@ -709,7 +711,7 @@ public class RoutePutChannel implements RoutePutMessageListener
     /* Transmit a connection status message to the session provided for every member of the channel */
     public void transmitMembers(RoutePutSession session)
     {
-        this.members.values().parallelStream().forEach((m) -> {
+        this.members.values().forEach((m) -> {
             if (m != session)
             {
                 RoutePutMessage jo = new RoutePutMessage();
@@ -916,7 +918,7 @@ public class RoutePutChannel implements RoutePutMessageListener
                     RoutePutChannel.getChannel("routeputDebug").broadcast(l);
                 }
             }
-            messageListeners.parallelStream().forEach((l) -> {
+            messageListeners.forEach((l) -> {
                 l.onMessage(session, j);
             });
         } else {
@@ -979,7 +981,9 @@ public class RoutePutChannel implements RoutePutMessageListener
             });
         } else {
             boolean isBlob = jo.isType(RoutePutMessage.TYPE_BLOB);
-            this.members.values().parallelStream()
+            // Sequential on purpose: callers often hold a channel or registry lock, and a parallel
+            // stream would wait on shared ForkJoinPool workers that may need that same lock.
+            this.members.values().stream()
                         .filter((s) -> s.isRootConnection()) // Dont send to Virtual remote connections
                         .filter((s) -> !isBlob || !s.getProperties().optBoolean("_noBlobs", false)) // honor a member opting out of blobs
                         .filter((s) -> !s.containsConnectionId(jo.getSourceId())) // Never Send the event to the creator or its relay
@@ -1224,23 +1228,30 @@ public class RoutePutChannel implements RoutePutMessageListener
     }
 
     /* static method for getting a channel object by its name, this should be the only way to retrieve a channel */
-    public static synchronized RoutePutChannel getChannel(String name)
+    public static RoutePutChannel getChannel(String name)
     {
-        initTracker();
-        if (name == null)
+        RoutePutChannel chan;
+        boolean created = false;
+        synchronized (RoutePutChannel.class)
         {
-            return null;
-        } else {
-            RoutePutChannel chan = RoutePutChannel.channels.get(name);
+            initTracker();
+            if (name == null)
+                return null;
+            chan = RoutePutChannel.channels.get(name);
             if (chan == null)
             {
                 chan = new RoutePutChannel(name);
                 RoutePutChannel.channels.put(name, chan);
+                created = true;
             } else {
                 chan.touch();
             }
-            return chan;
         }
+        // Log only after releasing the registry lock: logging broadcasts to routeputDebug, and a
+        // member's send() that needs getChannel() would otherwise wait on this thread forever.
+        if (created)
+            RoutePutServer.logIt("Channel created " + name);
+        return chan;
     }
 
     public static synchronized boolean channelExists(String channelName)

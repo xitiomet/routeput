@@ -210,9 +210,9 @@ public class RoutePutRemoteSession implements RoutePutSession
                 RoutePutServer.logWarning("PROPERTY_CHANGE message hit remote session " + this.connectionId);
             } else {
                 msgChannel.onMessage(this, m);
-                RoutePutRemoteSession.this.listeners.parallelStream().forEach((r) -> {
+                for (RoutePutMessageListener r : new java.util.ArrayList<RoutePutMessageListener>(RoutePutRemoteSession.this.listeners)) {
                     r.onMessage(this, m);
-                });
+                }
             }
         } else {
             RoutePutServer
@@ -434,8 +434,10 @@ public class RoutePutRemoteSession implements RoutePutSession
     public JSONObject getProperties()
     {
         JSONObject props = this.properties;
+        // Read these first: the properties lock must stay a leaf (nothing else acquired while held).
         boolean parentConnected = this.parent.isConnected();
         String parentConnectionId = this.parent.getConnectionId();
+        int listenerCount = this.listeners.size();
         synchronized (props)
         {
             if (this.remoteIP != null)
@@ -443,7 +445,7 @@ public class RoutePutRemoteSession implements RoutePutSession
             props.put("_parentConnected", parentConnected);
             props.put("_parentConnectionId", parentConnectionId);
             props.put("_class", "RoutePutRemoteSession");
-            props.put("_listeners", this.listeners.size());
+            props.put("_listeners", listenerCount);
         }
         return props;
     }
