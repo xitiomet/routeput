@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import org.openstatic.routeput.RoutePutChannel;
 import org.openstatic.routeput.RoutePutMessage;
 import org.openstatic.routeput.RoutePutSession;
+import org.openstatic.routeput.RoutePutServer;
 
 public class RoutePutOutputStream extends OutputStream implements Runnable
 {
@@ -33,6 +34,7 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
         this.targetId = null;
         this.sourceId = RoutePutChannel.getMasterConnectionId();
         this.autoFlush = new Thread(this);
+        this.autoFlush.setDaemon(true);
         this.autoFlush.start();
     }
 
@@ -58,12 +60,23 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     }
 
     @Override
-    public void write(int b) throws IOException
+    public synchronized void write(int b) throws IOException
     {
-        synchronized(this)
+        if (this.closed)
+            throw new IOException("Stream is closed");
+        this.baos.write(b);
+        if (this.baos.size() >= 256)
         {
-            this.baos.write(b);
+            this.flush();
         }
+    }
+
+    @Override
+    public synchronized void write(byte[] b, int off, int len) throws IOException
+    {
+        if (this.closed)
+            throw new IOException("Stream is closed");
+        this.baos.write(b, off, len);
         if (this.baos.size() >= 256)
         {
             this.flush();
@@ -75,6 +88,8 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     {
         synchronized(this)
         {
+            if (this.closed || this.baos.size() == 0)
+                return;
             RoutePutMessage msg = new RoutePutMessage();
             msg.setType(RoutePutMessage.TYPE_BINARY_STREAM);
             msg.setChannel(this.channel);
@@ -97,28 +112,36 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     @Override
     public void run()
     {
-        while(!this.closed)
+        try
         {
-            try
+            synchronized(this)
             {
-                while (this.baos.size() == 0 && !this.closed)
+                while (!this.closed)
                 {
-                    Thread.sleep(1500);
+                    this.wait(1500);
+                    if (!this.closed)
+                        this.flush();
                 }
-                if (this.baos.size() > 0)
-                {
-                    this.flush();
-                }
-            } catch (Exception e) {
-
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            RoutePutServer.logError("Binary stream auto-flush failed", e);
         }
     }
 
     @Override
-    public void close() throws IOException
+    public synchronized void close() throws IOException
     {
+        if (this.closed)
+            return;
+        try
+        {
+            this.flush();
+        } finally {
+            this.closed = true;
+            this.notifyAll();
+        }
         super.close();
-        this.closed = true;
     }
 }

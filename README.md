@@ -25,6 +25,22 @@ Routeput got it's name from the idea of PUTting the ROUTE information directly i
 
 ## Usage
 
+### Java binary pipes
+
+`RoutePutOutputStream(channel, pipeNumber)` sends binary frames on a numbered pipe.
+Set its source and target IDs when routing between specific clients. Bulk writes
+are buffered atomically instead of being split into 256-byte frames; writes reaching
+256 bytes flush immediately, smaller writes auto-flush within 1.5 seconds.
+Explicit `flush()` sends pending bytes only. `close()` flushes pending data and
+terminates the daemon auto-flush worker; writes after close throw `IOException`.
+
+`RoutePutInputStream(pipeNumber)` consumes matching binary messages supplied to
+its `onMessage` method. Callers must filter source, target and channel themselves
+and close the input when their protocol signals EOF. Its receive buffer is 512 KiB;
+bound frame sizes and use application-level acknowledgments/backpressure rather
+than sending unbounded data to a slow reader. Pipe numbers multiplex streams but
+do not implement connection establishment, EOF signaling or flow control.
+
 ### Shared Java client blob storage
 
 Java clients use the directory named by the `ROUTEPUT_BLOBROOT` environment variable
