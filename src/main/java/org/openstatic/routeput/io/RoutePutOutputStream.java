@@ -16,9 +16,17 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     private RoutePutChannel channel;
     private String targetId;
     private String sourceId;
+    private int pipeNumber;
 
     public RoutePutOutputStream(RoutePutChannel channel)
     {
+        this(channel, 0);
+    }
+
+    // pipe numbers allow you to have multiple logical streams over the same channel
+    public RoutePutOutputStream(RoutePutChannel channel, int pipeNumber)
+    {
+        this.pipeNumber = pipeNumber;
         this.baos = new ByteArrayOutputStream();
         this.channel = channel;
         this.closed = false;
@@ -26,6 +34,17 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
         this.sourceId = RoutePutChannel.getMasterConnectionId();
         this.autoFlush = new Thread(this);
         this.autoFlush.start();
+    }
+
+    // set the pipe number
+    public void setPipeNumber(int pipeNumber)
+    {
+        this.pipeNumber = pipeNumber;
+    }
+
+    public int getPipeNumber()
+    {
+        return this.pipeNumber;
     }
     
     public void setTargetId(String connectionId)
@@ -68,6 +87,7 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
                 msg.setSourceId(this.sourceId);
             }
             msg.setMetaField("log",false);
+            msg.setMetaField("pipeNumber", this.pipeNumber);
             msg.put("data", java.util.Base64.getEncoder().encodeToString(this.baos.toByteArray()));
             this.baos.reset();
             this.channel.onMessage(null, msg);

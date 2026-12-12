@@ -153,6 +153,16 @@ public class RoutePutMessage extends JSONObject
         return this.getRoutePutMeta().optString(fieldName, defaultValue);
     }
 
+    public int optMetaField(String fieldName, int defaultValue)
+    {
+        return this.getRoutePutMeta().optInt(fieldName, defaultValue);
+    }
+
+    public long optMetaField(String fieldName, long defaultValue)
+    {
+        return this.getRoutePutMeta().optLong(fieldName, defaultValue);
+    }
+
     public void removeMetaField(String fieldName)
     {
         if (this.hasMetaField(fieldName))

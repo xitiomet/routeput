@@ -13,13 +13,20 @@ public class RoutePutInputStream extends InputStream implements RoutePutMessageL
 {
     private final ByteBuffer buffer;
     private volatile boolean closed;
+    private int pipeNumber;
 
-    public RoutePutInputStream() 
+    public RoutePutInputStream()
+    {
+        this(0);
+    }
+
+    public RoutePutInputStream(int pipeNumber) 
     {
         this.buffer = ByteBuffer.allocate(524288);
         // start in read-mode empty so hasRemaining() reflects real data availability
         this.buffer.flip();
         this.closed = false;
+        this.pipeNumber = pipeNumber;
     }
 
     @Override
@@ -96,6 +103,7 @@ public class RoutePutInputStream extends InputStream implements RoutePutMessageL
     {
         if(message.isType(RoutePutMessage.TYPE_BINARY_STREAM) && !message.isFrom(RoutePutChannel.getMasterConnectionId()))
         {
+            if (message.optMetaField("pipeNumber", 0) != this.pipeNumber) return;
             synchronized(this)
             {
                 byte[] data = java.util.Base64.getDecoder().decode(message.optString("data",""));
