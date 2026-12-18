@@ -85,7 +85,7 @@ public class RoutePutServer implements Runnable
                 if (response instanceof HttpServletResponse)
                 {
                     HttpServletResponse httpResponse = (HttpServletResponse) response;
-                    httpResponse.addHeader("Server", "Routeput 2.1.5");
+                    httpResponse.addHeader("Server", "Routeput " + BuildInfo.VERSION);
                 }
                 chain.doFilter(request, response);
         }

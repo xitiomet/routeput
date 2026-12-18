@@ -64,4 +64,31 @@ public class RoutePutOutputStreamTest
             assertTrue(flushed.await(3, java.util.concurrent.TimeUnit.SECONDS));
         }
     }
+
+    @Test
+    public void framesGoThroughTheGivenSessionInsteadOfTheLocalChannel() throws Exception
+    {
+        RoutePutChannel channel = RoutePutChannel.getChannel("binary-test-" + UUID.randomUUID());
+        List<RoutePutMessage> routedLocally = new CopyOnWriteArrayList<>();
+        channel.addMessageListener((session, message) -> routedLocally.add(message));
+        List<RoutePutMessage> sent = new CopyOnWriteArrayList<>();
+        RoutePutSession client = (RoutePutSession) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {RoutePutSession.class}, (proxy, method, args) -> {
+                if ("send".equals(method.getName()))
+                    sent.add((RoutePutMessage) args[0]);
+                return null;
+            });
+        try (RoutePutOutputStream output = new RoutePutOutputStream(client, channel, 0))
+        {
+            output.write(new byte[] {'l', 's', '\n'});
+            output.flush();
+        }
+        assertTrue(routedLocally.isEmpty());
+        assertEquals(1, sent.size());
+        RoutePutMessage frame = sent.get(0);
+        assertArrayEquals(new byte[] {'l', 's', '\n'}, Base64.getDecoder().decode(frame.getString("data")));
+        assertEquals(channel.getName(), frame.getChannel());
+        assertEquals(0, frame.optMetaField("pipeNumber", -1));
+        assertFalse(frame.hasTargetId());
+    }
 }

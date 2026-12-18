@@ -15,6 +15,7 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     private Thread autoFlush;
     private boolean closed;
     private RoutePutChannel channel;
+    private RoutePutSession session;
     private String targetId;
     private String sourceId;
     private int pipeNumber;
@@ -27,6 +28,15 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
     // pipe numbers allow you to have multiple logical streams over the same channel
     public RoutePutOutputStream(RoutePutChannel channel, int pipeNumber)
     {
+        this(null, channel, pipeNumber);
+    }
+
+    // Sends each frame through session (e.g. a RoutePutClient) instead of routing it through the local channel.
+    // A client needs this for frames without a target: the local channel only routes those to its own members,
+    // and never back up the client's link to the server.
+    public RoutePutOutputStream(RoutePutSession session, RoutePutChannel channel, int pipeNumber)
+    {
+        this.session = session;
         this.pipeNumber = pipeNumber;
         this.baos = new ByteArrayOutputStream();
         this.channel = channel;
@@ -105,7 +115,10 @@ public class RoutePutOutputStream extends OutputStream implements Runnable
             msg.setMetaField("pipeNumber", this.pipeNumber);
             msg.put("data", java.util.Base64.getEncoder().encodeToString(this.baos.toByteArray()));
             this.baos.reset();
-            this.channel.onMessage(null, msg);
+            if (this.session != null)
+                this.session.send(msg);
+            else
+                this.channel.onMessage(null, msg);
         }
     }
 
