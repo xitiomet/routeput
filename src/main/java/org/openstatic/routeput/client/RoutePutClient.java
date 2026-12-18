@@ -784,6 +784,14 @@ public class RoutePutClient implements RoutePutSession, Runnable
         }
     }
 
+    // True for the default channel and for channels subscribed to (and not since unsubscribed), even while
+    // disconnected: those are rejoined on reconnect.
+    public boolean isSubscribed(RoutePutChannel channel)
+    {
+        return channel != null && ((this.channel != null && channel.getName().equals(this.channel.getName()))
+            || this.subscribedChannels.contains(channel.getName()));
+    }
+
     // Block until the server confirms the unsubscribe or the subscribeTimeoutMs elapses.
     // Returns true only when the server acknowledged the leave.
     public boolean unsubscribe(RoutePutChannel channel)
