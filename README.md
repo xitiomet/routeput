@@ -34,6 +34,11 @@ are buffered atomically instead of being split into 256-byte frames; writes reac
 Explicit `flush()` sends pending bytes only. `close()` flushes pending data and
 terminates the daemon auto-flush worker; writes after close throw `IOException`.
 
+On a `RoutePutClient`, use `RoutePutOutputStream(client, channel, pipeNumber)`: frames
+are sent through the client instead of routed by the local channel, which only
+delivers frames that have a target ID. Without a target, the server then
+broadcasts each frame to the channel's other members.
+
 `RoutePutInputStream(pipeNumber)` consumes matching binary messages supplied to
 its `onMessage` method. Callers must filter source, target and channel themselves
 and close the input when their protocol signals EOF. Its receive buffer is 512 KiB;

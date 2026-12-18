@@ -38,6 +38,8 @@ and HTTP, and `org.json` for JSON. There are companion client libraries in Java
 - Native-image agent capture: `./runWithNativeImageAgent.sh` (writes to
     `target/graalvm-reachability-metadata/`)
 - Default server port: `6144`; WebSocket path: `/channel/<channelName>/`.
+- The `.deb` control files (`src/deb/control-*/control`) use jdeb's `Version: [[version]]`,
+    filled from the pom's `<version>` at package time. Bump only the pom; never hardcode it there.
 
 ## Message envelope conventions
 

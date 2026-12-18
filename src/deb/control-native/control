@@ -1,5 +1,5 @@
 Package: routeput
-Version: 2.1.5
+Version: [[version]]
 Section: misc
 Priority: low
 Architecture: all
