@@ -98,7 +98,7 @@ public class RoutePutChannel implements RoutePutMessageListener
         RoutePutChannel.masterConnectionId = connectionId;
     }
 
-    public static RoutePutSession connectUpstream(RoutePutChannel channel, String uri)
+    public static RoutePutClient connectUpstream(RoutePutChannel channel, String uri)
     {
         RoutePutChannel.initTracker();
         final RoutePutClient client = new RoutePutClient(channel, uri);
@@ -106,6 +106,11 @@ public class RoutePutChannel implements RoutePutMessageListener
         client.connect();
         RoutePutChannel.upstreams.add(client);
         return client;
+    }
+
+    public static RoutePutClient getUpstream(RoutePutChannel channel)
+    {
+        return RoutePutChannel.upstreams.stream().filter(c -> c.getDefaultChannel().equals(channel)).findFirst().orElse(null);
     }
 
     /* Nobody should ever create a RoutePutChannel! it should always be pulled by static method getChannel() */

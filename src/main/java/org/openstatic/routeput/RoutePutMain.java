@@ -148,27 +148,50 @@ public class RoutePutMain
 
             String inputChannel = null;
             String outputChannel = null;
+            int inputChannelPipe = 0;
+            int outputChannelPipe = 0;
 
             if (cmd.hasOption("o"))
             {
                 outputChannel = cmd.getOptionValue('o');
+                if (outputChannel.contains(":"))
+                {
+                    String[] parts = outputChannel.split(":", 2);
+                    outputChannel = parts[0];
+                    outputChannelPipe = Integer.valueOf(parts[1]).intValue();
+                }
             }
             
             if (cmd.hasOption("i"))
             {
                 inputChannel = cmd.getOptionValue('i');
+                if (inputChannel.contains(":"))
+                {
+                    String[] parts = inputChannel.split(":", 2);
+                    inputChannel = parts[0];
+                    inputChannelPipe = Integer.valueOf(parts[1]).intValue();
+                }
             }
 
             if (cmd.hasOption("x"))
             {
                 inputChannel = cmd.getOptionValue('x');
-                outputChannel = inputChannel;
+                if (inputChannel.contains(":"))
+                {
+                    String[] parts = inputChannel.split(":", 3);
+                    inputChannel = parts[0];
+                    outputChannel = parts[0];
+                    inputChannelPipe = Integer.valueOf(parts[1]).intValue();
+                    outputChannelPipe = Integer.valueOf(parts[2]).intValue();
+                } else {
+                    outputChannel = inputChannel;
+                }
             }
 
             if (inputChannel != null)
             {
                 RoutePutMain.keep_running = true;
-                final RoutePutOutputStream routeputOutputStream = new RoutePutOutputStream(RoutePutChannel.getChannel(inputChannel));
+                final RoutePutOutputStream routeputOutputStream = new RoutePutOutputStream(RoutePutChannel.getUpstream(channel), RoutePutChannel.getChannel(inputChannel),inputChannelPipe);
                 Thread inputCopier = new Thread(() -> {
                     try {
                         byte[] buf = new byte[4096];
@@ -187,7 +210,7 @@ public class RoutePutMain
             if (outputChannel != null)
             {
                 RoutePutMain.keep_running = true;
-                final RoutePutInputStream routeputInputStream = new RoutePutInputStream();
+                final RoutePutInputStream routeputInputStream = new RoutePutInputStream(outputChannelPipe);
                 Thread outputCopier = new Thread(() -> {
                     try {
                         byte[] buf = new byte[4096];
